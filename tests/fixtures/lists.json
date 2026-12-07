@@ -1,0 +1,26 @@
+{
+  "lists": [
+    {
+      "id": "5d2f7c1a-3b64-4e8f-9a10-6c7d8e9f0a12",
+      "householdId": "0b8f6a52-1c9e-4a57-8f0e-2d6b1a9c7e41",
+      "name": "קניות לשבוע",
+      "isTemplate": false,
+      "copiedFrom": null,
+      "itemCount": 4,
+      "doneCount": 1,
+      "createdAt": "2026-12-06T08:00:00.000Z",
+      "updatedAt": "2026-12-06T08:00:00.000Z"
+    },
+    {
+      "id": "5d2f7c1a-3b64-4e8f-9a10-6c7d8e9f0a13",
+      "householdId": "0b8f6a52-1c9e-4a57-8f0e-2d6b1a9c7e41",
+      "name": "רשימה קבועה",
+      "isTemplate": true,
+      "copiedFrom": null,
+      "itemCount": 0,
+      "doneCount": 0,
+      "createdAt": "2026-12-06T08:00:00.000Z",
+      "updatedAt": "2026-12-06T08:00:00.000Z"
+    }
+  ]
+}

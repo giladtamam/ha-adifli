@@ -1,0 +1,165 @@
+{
+  "myBranch": {
+    "branch": {
+      "id": "osher-ad-segula",
+      "chainName": "אושר עד",
+      "branchName": "פתח תקווה — סגולה",
+      "distanceMeters": 0,
+      "priceSource": "מחירון הרשת",
+      "lastSuccessfulUpdateAt": "2026-12-06T05:30:00.000Z"
+    },
+    "status": "current"
+  },
+  "radiusMeters": 5000,
+  "items": [
+    {
+      "itemId": "a1000000-0000-4000-8000-000000000001",
+      "nameHe": "חלב 3% 1 ליטר",
+      "myBranch": {
+        "regularPrice": "6.50",
+        "pricingUnit": "each",
+        "estimatedTotal": "13.00",
+        "sourceUpdatedAt": "2026-12-05T21:00:00.000Z",
+        "promotion": {
+          "promotionId": "osher-ad:segula:8841",
+          "description": "2 ב-10 ₪",
+          "structuredDeal": null,
+          "restrictions": [],
+          "finePrint": [],
+          "validity": {
+            "startsAt": "2026-12-01T00:00:00.000+02:00",
+            "endsAt": "2026-12-12T23:59:00.000+02:00",
+            "days": []
+          }
+        }
+      },
+      "unpricedReason": null,
+      "cheaperNearby": {
+        "branch": {
+          "id": "rami-levy-bnei-brak",
+          "chainName": "רמי לוי",
+          "branchName": "בני ברק",
+          "distanceMeters": 2300,
+          "priceSource": "מחירון הרשת",
+          "lastSuccessfulUpdateAt": "2026-12-06T05:30:00.000Z"
+        },
+        "price": {
+          "regularPrice": "5.90",
+          "pricingUnit": "each",
+          "estimatedTotal": "11.80",
+          "sourceUpdatedAt": "2026-12-05T21:00:00.000Z"
+        },
+        "difference": "1.20"
+      }
+    },
+    {
+      "itemId": "a1000000-0000-4000-8000-000000000002",
+      "nameHe": "עגבניות",
+      "myBranch": {
+        "regularPrice": "7.90",
+        "pricingUnit": "kg",
+        "estimatedTotal": "11.85",
+        "sourceUpdatedAt": "2026-12-05T21:00:00.000Z",
+        "promotion": null
+      },
+      "unpricedReason": null,
+      "cheaperNearby": null
+    },
+    {
+      "itemId": "a1000000-0000-4000-8000-000000000003",
+      "nameHe": null,
+      "myBranch": null,
+      "unpricedReason": "household_product",
+      "cheaperNearby": null
+    },
+    {
+      "itemId": "a1000000-0000-4000-8000-000000000004",
+      "nameHe": "קפה נמס 200 גרם",
+      "myBranch": null,
+      "unpricedReason": "not_at_my_branch",
+      "cheaperNearby": {
+        "branch": {
+          "id": "rami-levy-bnei-brak",
+          "chainName": "רמי לוי",
+          "branchName": "בני ברק",
+          "distanceMeters": 2300,
+          "priceSource": "מחירון הרשת",
+          "lastSuccessfulUpdateAt": "2026-12-06T05:30:00.000Z"
+        },
+        "price": {
+          "regularPrice": "24.90",
+          "pricingUnit": "each",
+          "estimatedTotal": "24.90",
+          "sourceUpdatedAt": "2026-12-05T21:00:00.000Z"
+        },
+        "difference": null
+      }
+    }
+  ],
+  "basket": {
+    "myBranch": {
+      "amount": "24.85",
+      "matchedItemCount": 2,
+      "totalItemCount": 3
+    },
+    "cheapest": {
+      "branch": {
+        "id": "rami-levy-bnei-brak",
+        "chainName": "רמי לוי",
+        "branchName": "בני ברק",
+        "distanceMeters": 2300,
+        "priceSource": "מחירון הרשת",
+        "lastSuccessfulUpdateAt": "2026-12-06T05:30:00.000Z"
+      },
+      "amount": "23.10",
+      "saving": "1.75"
+    }
+  },
+  "branches": [
+    {
+      "branch": {
+        "id": "osher-ad-segula",
+        "chainName": "אושר עד",
+        "branchName": "פתח תקווה — סגולה",
+        "distanceMeters": 0,
+        "priceSource": "מחירון הרשת",
+        "lastSuccessfulUpdateAt": "2026-12-06T05:30:00.000Z"
+      },
+      "matchedItemCount": 2,
+      "totalItemCount": 3,
+      "total": {
+        "kind": "partial",
+        "amount": "24.85"
+      },
+      "prices": [
+        "13.00",
+        "11.85",
+        null,
+        null
+      ]
+    },
+    {
+      "branch": {
+        "id": "rami-levy-bnei-brak",
+        "chainName": "רמי לוי",
+        "branchName": "בני ברק",
+        "distanceMeters": 2300,
+        "priceSource": "מחירון הרשת",
+        "lastSuccessfulUpdateAt": "2026-12-06T05:30:00.000Z"
+      },
+      "matchedItemCount": 3,
+      "totalItemCount": 3,
+      "total": {
+        "kind": "complete",
+        "amount": "48.00"
+      },
+      "prices": [
+        "11.80",
+        "11.30",
+        null,
+        "24.90"
+      ]
+    }
+  ],
+  "evaluatedAt": "2026-12-06T08:00:05.000Z"
+}

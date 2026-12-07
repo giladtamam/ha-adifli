@@ -1,0 +1,65 @@
+{
+  "id": "5d2f7c1a-3b64-4e8f-9a10-6c7d8e9f0a12",
+  "householdId": "0b8f6a52-1c9e-4a57-8f0e-2d6b1a9c7e41",
+  "name": "קניות לשבוע",
+  "isTemplate": false,
+  "copiedFrom": null,
+  "itemCount": 4,
+  "doneCount": 1,
+  "createdAt": "2026-12-06T08:00:00.000Z",
+  "updatedAt": "2026-12-06T08:00:00.000Z",
+  "items": [
+    {
+      "id": "a1000000-0000-4000-8000-000000000001",
+      "exactProductId": "gtin:7290000000008:each",
+      "householdProductId": null,
+      "householdProductName": null,
+      "quantity": 2,
+      "estimatedWeightKg": null,
+      "notes": null,
+      "done": false,
+      "addedBy": "3f0b4c5e-8a51-4d0c-9a52-7b1c2d3e4f50",
+      "createdAt": "2026-12-06T08:00:00.000Z",
+      "updatedAt": "2026-12-06T08:00:00.000Z"
+    },
+    {
+      "id": "a1000000-0000-4000-8000-000000000002",
+      "exactProductId": "gtin:2000000000015:kg",
+      "householdProductId": null,
+      "householdProductName": null,
+      "quantity": null,
+      "estimatedWeightKg": "1.5",
+      "notes": "בשלות",
+      "done": false,
+      "addedBy": "3f0b4c5e-8a51-4d0c-9a52-7b1c2d3e4f50",
+      "createdAt": "2026-12-06T08:00:00.000Z",
+      "updatedAt": "2026-12-06T08:00:00.000Z"
+    },
+    {
+      "id": "a1000000-0000-4000-8000-000000000003",
+      "exactProductId": null,
+      "householdProductId": "b2000000-0000-4000-8000-000000000001",
+      "householdProductName": "נרות שבת",
+      "quantity": 1,
+      "estimatedWeightKg": null,
+      "notes": null,
+      "done": true,
+      "addedBy": "3f0b4c5e-8a51-4d0c-9a52-7b1c2d3e4f50",
+      "createdAt": "2026-12-06T08:00:00.000Z",
+      "updatedAt": "2026-12-06T08:00:00.000Z"
+    },
+    {
+      "id": "a1000000-0000-4000-8000-000000000004",
+      "exactProductId": "gtin:7290000000053:each",
+      "householdProductId": null,
+      "householdProductName": null,
+      "quantity": 1,
+      "estimatedWeightKg": null,
+      "notes": null,
+      "done": false,
+      "addedBy": "3f0b4c5e-8a51-4d0c-9a52-7b1c2d3e4f50",
+      "createdAt": "2026-12-06T08:00:00.000Z",
+      "updatedAt": "2026-12-06T08:00:00.000Z"
+    }
+  ]
+}

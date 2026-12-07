@@ -1,0 +1,46 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect Adifli",
+        "description": "In the Adifli app, open Settings and choose \"Connect Home Assistant\". Type the code it shows here. The code works for 10 minutes.",
+        "data": { "code": "Code" }
+      },
+      "lists": {
+        "title": "Choose lists",
+        "data": { "lists": "Lists to bring into Home Assistant" }
+      },
+      "reauth_confirm": {
+        "title": "Reconnect Adifli",
+        "description": "The connection to Adifli ended. In the Adifli app, open Settings and choose \"Connect Home Assistant\", then type the new code here.",
+        "data": { "code": "Code" }
+      }
+    },
+    "error": {
+      "invalid_link_code": "That code is wrong, already used or expired. Make a new one in the Adifli app.",
+      "rate_limited": "Too many tries. Wait ten minutes and try again.",
+      "cannot_connect": "Adifli could not be reached. Try again.",
+      "no_list_selected": "Choose at least one list."
+    },
+    "abort": {
+      "already_configured": "This Adifli account is already connected.",
+      "wrong_account": "That code is from another Adifli account. Use a code from the account that was connected.",
+      "no_lists": "This account has no lists yet. Make one in the Adifli app, then connect again.",
+      "cannot_connect": "Adifli could not be reached. Try again.",
+      "reauth_needed": "The connection to Adifli ended. Reconnect it first.",
+      "reauth_successful": "Adifli is connected again.",
+      "reconfigure_successful": "The lists were updated."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "basket_my_branch": { "name": "Basket at My Branch" },
+      "cheapest_nearby_total": { "name": "Cheapest nearby" },
+      "potential_saving": { "name": "Possible saving" },
+      "items_on_promotion": {
+        "name": "Items on promotion",
+        "unit_of_measurement": "items"
+      }
+    }
+  }
+}

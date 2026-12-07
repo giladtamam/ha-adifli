@@ -1,0 +1,114 @@
+"""A thin client over the Adifli API routes a Home Assistant session may call.
+
+Payload shapes are the Adifli contracts (`packages/contracts/src/households.ts`
+and `list-pricing.ts` in the Adifli repository); this client returns them as
+the API sent them.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from aiohttp import ClientError, ClientSession, ClientTimeout
+
+from .const import API_URL
+
+_TIMEOUT = ClientTimeout(total=30)
+
+
+class AdifliError(Exception):
+    """The API could not be reached or refused the request."""
+
+
+class AuthExpired(AdifliError):
+    """401: the connection ended; a new link code is needed."""
+
+
+class InvalidLinkCode(AdifliError):
+    """401 on the exchange: the code is wrong, used or expired."""
+
+
+class RateLimited(AdifliError):
+    """429: too many requests; try again later."""
+
+
+class NotFound(AdifliError):
+    """404: the household or list is gone, or this account left it."""
+
+
+class Unavailable(AdifliError):
+    """A network failure or a 5xx answer."""
+
+
+class AdifliClient:
+    """Calls the Adifli API with a Home Assistant session's bearer token."""
+
+    def __init__(self, session: ClientSession, token: str | None = None) -> None:
+        self._session = session
+        self._token = token
+
+    async def _request(
+        self, method: str, path: str, *, json: dict[str, Any] | None = None
+    ) -> Any:
+        headers = {"Authorization": f"Bearer {self._token}"} if self._token else {}
+        try:
+            async with self._session.request(
+                method, f"{API_URL}{path}", json=json, headers=headers, timeout=_TIMEOUT
+            ) as response:
+                if response.status == 401:
+                    raise AuthExpired
+                if response.status == 429:
+                    raise RateLimited
+                if response.status >= 500:
+                    raise Unavailable(f"{response.status} from {path}")
+                if response.status == 404:
+                    raise NotFound(path)
+                if response.status >= 400:
+                    raise AdifliError(f"{response.status} from {path}")
+                if response.status == 204:
+                    return None
+                return await response.json()
+        except (ClientError, TimeoutError) as error:
+            raise Unavailable(str(error)) from error
+
+    async def exchange_link_code(self, code: str) -> dict[str, Any]:
+        """Trade a link code from the Adifli app for a session.
+
+        Returns `{accountId, roles, expiresAt, token}`.
+        """
+        try:
+            return await self._request(
+                "POST", "/v1/auth/home-assistant/exchange", json={"code": code}
+            )
+        except AuthExpired as error:
+            raise InvalidLinkCode from error
+        except (NotFound, RateLimited, Unavailable):
+            raise
+        except AdifliError as error:
+            # 400: nothing a link code looks like.
+            raise InvalidLinkCode from error
+
+    async def logout(self) -> None:
+        """End this connection, so it leaves the list in the Adifli app."""
+        await self._request("POST", "/v1/auth/logout")
+
+    async def households(self) -> list[dict[str, Any]]:
+        return (await self._request("GET", "/v1/households"))["households"]
+
+    async def lists(self, household_id: str) -> list[dict[str, Any]]:
+        """The household's lists and Templates, as summaries."""
+        return (await self._request("GET", f"/v1/households/{household_id}/lists"))[
+            "lists"
+        ]
+
+    async def list(self, household_id: str, list_id: str) -> dict[str, Any]:
+        """One list with its items."""
+        return await self._request(
+            "GET", f"/v1/households/{household_id}/lists/{list_id}"
+        )
+
+    async def prices(self, household_id: str, list_id: str) -> dict[str, Any]:
+        """The list priced at My Branch and nearby (`listPricingSchema`)."""
+        return await self._request(
+            "GET", f"/v1/households/{household_id}/lists/{list_id}/prices"
+        )

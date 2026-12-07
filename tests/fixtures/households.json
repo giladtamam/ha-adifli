@@ -1,0 +1,12 @@
+{
+  "households": [
+    {
+      "id": "0b8f6a52-1c9e-4a57-8f0e-2d6b1a9c7e41",
+      "name": null,
+      "role": "owner",
+      "personal": true,
+      "memberCount": 2,
+      "createdAt": "2026-12-06T08:00:00.000Z"
+    }
+  ]
+}

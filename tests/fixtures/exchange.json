@@ -1,0 +1,8 @@
+{
+  "accountId": "3f0b4c5e-8a51-4d0c-9a52-7b1c2d3e4f50",
+  "roles": [
+    "customer"
+  ],
+  "expiresAt": "2027-01-05T08:00:00.000Z",
+  "token": "home-assistant-bearer"
+}
