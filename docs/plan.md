@@ -123,12 +123,11 @@ sensors unavailable after 2 misses.
 | v0.2 | Todo writes (add, tick, edit, move, remove; added items are free text), two-way sync by polling | Done 8 Dec 2026: add, tick and remove from Home Assistant show in the app |
 | v0.3 | Pick the exact product for a free-text item (below) | An item added by voice gets its price after the user picks its product in Home Assistant |
 | v0.4 | Price alert / promotion events, example automation blueprint in README | A phone notification fires from a real promotion |
-| v1.0 | Brand icon PR to `home-assistant/brands`, HACS default PR | Listed in HACS |
+| v1.0 | Brand images in the integration, a release, HACS default PR (below) | Listed in HACS |
 
 HACS default needs: public repo, GitHub releases, hassfest and HACS actions
 green, description and topics on the repo, brand assets merged. The owner
-submits the brands and `hacs/default` PRs themselves; the Open Home Foundation's
-AI policy applies to the brands repo.
+submits the `hacs/default` PR themselves.
 
 ## v0.3: pick the product in Home Assistant
 
@@ -254,6 +253,120 @@ custom card is a second deliverable (JS, its own HACS category).
   step 1 says so.
 - 503 and 429 on resolve, 409 on add (full list), 401: each as above.
 - Mutation checks on the new lines, as in v0.2.
+
+## v0.4: events for promotions and price alerts
+
+Direction as in v0.3: daily use without the app. The app tells people about
+a promotion or a met price alert with a push; Home Assistant gets the same
+moments as events, so an automation can notify a phone, speak or light up.
+
+### What the user sees
+
+- Per list, an event entity **New promotion**. It fires `started` once when
+  an unticked item of the list starts to carry a promotion at My Branch.
+  Attributes: `item` (name), `promotion` (the chain's text, verbatim),
+  `ends` (the promotion's `validity.endsAt`), `restricted` (true when it has
+  restrictions, a club or a card), `branch` (My Branch's name).
+- Per connection, an event entity **Price alert**. It fires `met` once when
+  one of the account's price alerts is met (its `met.at` is new). Attributes:
+  `product`, `price` and `target` (₪ strings with agorot, as the sensors),
+  `per_kg` (bool), `chain` and `branch` when the alert's `currentBest` is
+  the branch that met it. It belongs to a device of its own, "Adifli" (the
+  connection), since alerts are the account's and not a list's.
+- A blueprint, `blueprints/automation/adifli/notify.yaml`: pick the event
+  entities and what to do (an action selector; the default text is the item
+  and the promotion, or the product and its price). README: a section
+  "Notifications" with the import link and five lines of YAML for people who
+  write their own.
+- Price alerts are still set in the app (a Home Assistant session may only
+  read them). The README says so in one line.
+
+### How
+
+- `event.py`, two `EventEntity` classes on the coordinator. Fire with
+  `_trigger_event(type, attributes)` then `async_write_ha_state()` (checked
+  against the developer docs, 8 Dec 2026). No device class: the three that
+  exist are button, doorbell, motion.
+- What was already seen lives in a `Store` (`adifli.<entry id>`, version 1),
+  not in entity state, so a restart, a reload or a disabled entity never
+  fires twice and never misses the bookkeeping:
+  - promotions: `"<list id>/<exactProductId>/<promotionId>"` to its
+    `endsAt`. The product, not the item id: a rename, a pick or a re-add of
+    the same product does not fire again. A key is dropped once its `endsAt`
+    is past (a promotion with the same id cannot start again before it
+    ended), so the store does not grow and a price read that fails or shows
+    nothing for a while fires nothing new.
+  - alerts: alert id to the last `met.at` seen. Ids no longer in the answer
+    are dropped.
+- The first read after install (no store yet) only records: connecting
+  Adifli does not send ten notifications for promotions that were already
+  there. Likewise a list added by Reconfigure: its first price read only
+  records (the store keeps the list ids it has seen).
+- The coordinator computes the new ones in the same poll that reads them and
+  hands them to the entities. The order is: mark seen in memory, fire, save
+  (delayed 1 s). A crash in between loses at most the save: after restart
+  the event fires once more. Twice is accepted over never.
+- Ticked items do not fire. Unticking one whose promotion is still on fires
+  then (it is news for a list that needs the item again).
+- Alerts are read with the prices (every 15 minutes), one call per
+  connection, `GET /v1/customer/price-alerts`. A failed read keeps the
+  entity and waits for the next round; 401 is reauth as everywhere. Paused
+  alerts never get a new `met.at`, so they need no rule.
+- Two events in one poll are two state writes, one after the other; each
+  has its own attributes, so automations triggered by the entity's state run
+  for each.
+- Removing the entry removes its store.
+- Texts: `entity.event.<key>.name` and the event type names under
+  `state_attributes.event_type.state`, in the three files.
+
+### Not in v0.4
+
+- Setting or changing alerts from Home Assistant: the server does not allow
+  it for a Home Assistant session.
+- "Cheaper nearby" events: the saving sensor already carries that, and a
+  numeric-state trigger does the job.
+- A promotion that ended: nobody acts on it.
+
+### Tests (network faked only)
+
+- First read records and fires nothing; a promotion that appears on a later
+  price read fires once with the attributes above; the same read again
+  fires nothing; after a restart with the store nothing fires.
+- A ticked item's promotion fires nothing; unticked later, it fires.
+- The same product under a new item id (after a pick) fires nothing.
+- A promotion that disappears for one read and returns fires nothing; one
+  with a new `promotionId` fires.
+- Past `endsAt` keys are dropped from the store.
+- An alert whose `met.at` is new fires `met` with ₪ strings (`1290` agorot
+  is `"12.90"`); the same `met.at` again does not; a later `met.at` does;
+  `chain` and `branch` only when `currentBest.branchId` is `met.branchId`.
+- An alert read that fails fires nothing and the lists still update; 401
+  starts reauth.
+- A list added by Reconfigure records its promotions without firing.
+- Removing the entry removes the store.
+- The blueprint parses as YAML and names only attributes the events have.
+
+### Done when
+
+On the Pi: both entities exist; with one seen key taken out of the store and
+the integration reloaded, the promotion event fires and a notification
+reaches the phone through the blueprint. (A real promotion cannot be made to
+start on demand.)
+
+## v1.0: ready for the HACS list
+
+Checked against the HACS and Home Assistant docs on 8 Dec 2026:
+
+- Brand images now ship inside the integration (Home Assistant 2026.3 and
+  later): `custom_components/adifli/brand/icon.png` (256) and `icon@2x.png`
+  (512), `logo.png`. The brands repository no longer takes custom
+  integrations, so there is no brands PR.
+- A full GitHub release per version (v0.4.0 onward), the repo's description
+  and topics, issues on, the licence (MIT, there), hassfest and the HACS
+  action green without ignores.
+- The `hacs/default` PR (one line in `integration`, alphabetical) must come
+  from the repository owner's own account: the owner opens it. Everything
+  before it is prepared here.
 
 ## Test install
 
