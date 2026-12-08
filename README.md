@@ -5,13 +5,22 @@ as a to-do list, and what it costs at your branch and nearby.
 
 You can add, tick, edit, move and remove items from Home Assistant, by hand
 or by voice ("add milk to the shopping list"). An item added in Home
-Assistant is a free-text item: to get its price, pick the exact product for
-it in the Adifli app.
+Assistant is a free-text item, with no price until you pick its exact
+product (below).
 
 Adifli has no rename, so renaming an item in Home Assistant replaces it with
 a free-text item of the new name, in the same place and with the same
 amount, notes and tick. A renamed catalog product loses its price until you
 match it again in the app.
+
+## Prices for items you add
+
+The **Items without a price** sensor counts the items that still need their
+product. To pick it: Settings → Devices & services → Adifli → **Configure**,
+choose the item, then choose the product. The products offered are the ones
+your branch sells. It goes back to the items, so you can do several in a row.
+Only a Home Assistant administrator can open Configure; anyone can also pick
+the product in the Adifli app.
 
 ## What you get
 
@@ -23,6 +32,7 @@ For every list you choose:
 | Basket at My Branch | What the list costs at your branch, in ₪ |
 | Cheapest nearby | The lowest total nearby for the same items, and where |
 | Possible saving | The difference between the two |
+| Items without a price | How many items still need their product picked, and which |
 | Items on promotion | How many items carry a promotion at your branch, and which |
 
 Prices are Adifli's final prices. A promotion is shown but never changes a

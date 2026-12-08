@@ -156,3 +156,15 @@ class AdifliClient:
         return await self._request(
             "POST", f"/v1/households/{household_id}/products", json={"name": name}
         )
+
+    async def resolve(self, text: str, branch_id: str | None) -> list[dict[str, Any]]:
+        """Up to 10 catalog products for free text; none when nothing fits.
+
+        `text` is 3 to 120 characters. With a branch, only what it sells.
+        """
+        body: dict[str, Any] = {"text": text}
+        if branch_id:
+            body["branchId"] = branch_id
+        return (await self._request("POST", "/v1/catalog/resolve", json=body))[
+            "products"
+        ]

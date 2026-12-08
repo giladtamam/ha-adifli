@@ -51,6 +51,9 @@
       },
       "items_on_promotion": {
         "name": "Items on promotion"
+      },
+      "items_without_price": {
+        "name": "Items without a price"
       }
     }
   },
@@ -66,6 +69,44 @@
     },
     "item_gone": {
       "message": "That item is no longer on the list."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Prices for your items",
+        "data": {
+          "item": "Item"
+        }
+      },
+      "search": {
+        "title": "Search for the product",
+        "description": "The catalog found nothing for \"{item}\". Try other words.",
+        "data": {
+          "text": "Search for"
+        }
+      },
+      "product": {
+        "title": "Choose the product",
+        "description": "{item}",
+        "data": {
+          "product": "Product"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Adifli could not be reached. Try again.",
+      "refused": "Adifli did not accept the change.",
+      "item_gone": "That item is no longer on the list.",
+      "nothing_found": "Nothing found. Try other words.",
+      "search_length": "Type 3 to 120 characters."
+    },
+    "abort": {
+      "no_items": "Every item already has its product.",
+      "all_matched": "Done. Every item has its product.",
+      "not_loaded": "Adifli is not connected right now. Try again in a minute.",
+      "cannot_connect": "Adifli could not be reached. Try again.",
+      "reauth_needed": "The connection to Adifli ended. Reconnect it first."
     }
   }
 }

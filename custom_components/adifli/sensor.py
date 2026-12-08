@@ -139,11 +139,18 @@ async def async_setup_entry(
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
     coordinator = entry.runtime_data
+    lists = [
+        list_id for list_id, state in coordinator.data.items() if state is not None
+    ]
     async_add_entities(
-        AdifliSensor(coordinator, list_id, description)
-        for list_id, state in coordinator.data.items()
-        if state is not None
-        for description in SENSORS
+        [
+            *(
+                AdifliSensor(coordinator, list_id, description)
+                for list_id in lists
+                for description in SENSORS
+            ),
+            *(ItemsWithoutPrice(coordinator, list_id) for list_id in lists),
+        ]
     )
 
 
@@ -175,3 +182,34 @@ class AdifliSensor(AdifliListEntity, SensorEntity):
     def extra_state_attributes(self) -> dict[str, Any]:
         pricing = self._pricing
         return self.entity_description.attributes(pricing) if pricing else {}
+
+
+def free_text_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The items still to buy that name no catalog product, so have no price."""
+    return [item for item in items if item["householdProductId"] and not item["done"]]
+
+
+class ItemsWithoutPrice(AdifliListEntity, SensorEntity):
+    """How many items wait for their product to be picked (Configure)."""
+
+    _attr_translation_key = "items_without_price"
+
+    def __init__(self, coordinator, list_id: str) -> None:
+        super().__init__(coordinator, list_id, "items_without_price")
+
+    @property
+    def native_value(self) -> int | None:
+        state = self.state_of_list
+        return len(free_text_items(state.list["items"])) if state else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        state = self.state_of_list
+        if not state:
+            return {}
+        return {
+            "items": [
+                item["householdProductName"]
+                for item in free_text_items(state.list["items"])
+            ]
+        }

@@ -9,10 +9,14 @@ from typing import Any
 import voluptuous as vol
 from homeassistant.config_entries import (
     SOURCE_RECONFIGURE,
+    ConfigEntry,
+    ConfigEntryState,
     ConfigFlow,
     ConfigFlowResult,
+    OptionsFlow,
 )
 from homeassistant.const import CONF_CODE, CONF_TOKEN
+from homeassistant.core import callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.selector import (
     SelectOptionDict,
@@ -21,7 +25,15 @@ from homeassistant.helpers.selector import (
     SelectSelectorMode,
 )
 
-from .api import AdifliClient, AdifliError, AuthExpired, InvalidLinkCode, RateLimited
+from .api import (
+    AdifliClient,
+    AdifliError,
+    AuthExpired,
+    InvalidLinkCode,
+    NotFound,
+    RateLimited,
+    Unavailable,
+)
 from .const import (
     CONF_ACCOUNT_ID,
     CONF_HOUSEHOLD_ID,
@@ -37,6 +49,11 @@ class AdifliConfigFlow(ConfigFlow, domain=DOMAIN):
     """One entry per Adifli account."""
 
     VERSION = 1
+
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry: ConfigEntry) -> OptionsFlow:
+        return PickProductsFlow()
 
     def __init__(self) -> None:
         self._token: str | None = None
@@ -196,3 +213,223 @@ class AdifliConfigFlow(ConfigFlow, domain=DOMAIN):
         return self.async_show_form(
             step_id="reauth_confirm", data_schema=CODE_SCHEMA, errors=errors
         )
+
+
+# The catalog search takes this many characters.
+SEARCH_MIN, SEARCH_MAX = 3, 120
+
+
+def _failure(error: AdifliError) -> str:
+    return (
+        "cannot_connect" if isinstance(error, (Unavailable, RateLimited)) else "refused"
+    )
+
+
+class PickProductsFlow(OptionsFlow):
+    """Configure: pick the exact product of a free-text item, so it has a price.
+
+    It stores nothing. Each pick replaces the item in Adifli, then the next
+    item is offered.
+    """
+
+    def __init__(self) -> None:
+        # "list id/item id" -> the item, with where it is and its label.
+        self._items: dict[str, dict[str, Any]] = {}
+        self._chosen: dict[str, Any] = {}
+        self._products: dict[str, dict[str, Any]] = {}
+        self._picked = False
+
+    async def async_step_init(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Which item?"""
+        if user_input is not None and user_input["item"] in self._items:
+            self._chosen = self._items[user_input["item"]]
+            return await self._search(self._chosen["name"], "init")
+        return await self._offer_items({})
+
+    async def _offer_items(self, errors: dict[str, str]) -> ConfigFlowResult:
+        if self.config_entry.state is not ConfigEntryState.LOADED:
+            return self.async_abort(reason="not_loaded")
+        client = self.config_entry.runtime_data.client
+        self._items = {}
+        try:
+            for selected in self.config_entry.data[CONF_LISTS]:
+                try:
+                    current = await client.list(
+                        selected[CONF_HOUSEHOLD_ID], selected[CONF_LIST_ID]
+                    )
+                except NotFound:
+                    continue
+                for item in current["items"]:
+                    if item["householdProductId"] and not item["done"]:
+                        self._items[f"{current['id']}/{item['id']}"] = {
+                            "household_id": selected[CONF_HOUSEHOLD_ID],
+                            "list_id": current["id"],
+                            "item_id": item["id"],
+                            "name": item["householdProductName"],
+                            "label": f"{item['householdProductName']} ({current['name']})",
+                            # Products this list already holds are not offered.
+                            "on_list": {
+                                other["exactProductId"]
+                                for other in current["items"]
+                                if other["exactProductId"] and not other["done"]
+                            },
+                        }
+        except AuthExpired:
+            return self._reconnect()
+        except AdifliError:
+            return self.async_abort(reason="cannot_connect")
+        if not self._items:
+            return self.async_abort(
+                reason="all_matched" if self._picked else "no_items"
+            )
+        return self.async_show_form(
+            step_id="init",
+            data_schema=vol.Schema(
+                {
+                    vol.Required("item"): SelectSelector(
+                        SelectSelectorConfig(
+                            options=[
+                                SelectOptionDict(value=key, label=item["label"])
+                                for key, item in self._items.items()
+                            ],
+                            mode=SelectSelectorMode.LIST,
+                        )
+                    )
+                }
+            ),
+            errors=errors,
+        )
+
+    async def async_step_search(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Other words to search for, when the item's name found nothing."""
+        if user_input is None:
+            return self._search_form({})
+        return await self._search(user_input["text"], "search")
+
+    def _search_form(self, errors: dict[str, str]) -> ConfigFlowResult:
+        return self.async_show_form(
+            step_id="search",
+            data_schema=vol.Schema({vol.Required("text"): str}),
+            description_placeholders={"item": self._chosen["name"]},
+            errors=errors,
+        )
+
+    async def _search(self, text: str, step: str) -> ConfigFlowResult:
+        """Search the catalog; show the products, or ask for other words."""
+        text = text.strip()
+        if not SEARCH_MIN <= len(text) <= SEARCH_MAX:
+            return self._search_form(
+                {"base": "search_length"} if step == "search" else {}
+            )
+        coordinator = self.config_entry.runtime_data
+        state = coordinator.data.get(self._chosen["list_id"])
+        my_branch = state.pricing["myBranch"] if state and state.pricing else None
+        try:
+            products = await coordinator.client.resolve(
+                text,
+                # Only what My Branch sells, while its prices are current.
+                my_branch["branch"]["id"]
+                if my_branch and my_branch["status"] == "current"
+                else None,
+            )
+        except AuthExpired:
+            return self._reconnect()
+        except AdifliError as error:
+            errors = {"base": _failure(error)}
+            if step == "search":
+                return self._search_form(errors)
+            return await self._offer_items(errors)
+        self._products = {
+            product["id"]: product
+            for product in products
+            if product["id"] not in self._chosen["on_list"]
+        }
+        if not self._products:
+            return self._search_form(
+                {"base": "nothing_found"} if step == "search" else {}
+            )
+        return self._product_form({})
+
+    def _product_form(self, errors: dict[str, str]) -> ConfigFlowResult:
+        return self.async_show_form(
+            step_id="product",
+            data_schema=vol.Schema(
+                {
+                    vol.Required("product"): SelectSelector(
+                        SelectSelectorConfig(
+                            options=[
+                                SelectOptionDict(
+                                    value=product["id"],
+                                    label=" · ".join(
+                                        part
+                                        for part in (
+                                            product["nameHe"],
+                                            product["brand"],
+                                            product["size"],
+                                        )
+                                        if part
+                                    ),
+                                )
+                                for product in self._products.values()
+                            ],
+                            mode=SelectSelectorMode.LIST,
+                        )
+                    )
+                }
+            ),
+            description_placeholders={"item": self._chosen["name"]},
+            errors=errors,
+        )
+
+    async def async_step_product(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Which product? The item is replaced by it, in its place."""
+        product = self._products.get((user_input or {}).get("product", ""))
+        if product is None:
+            return self._product_form({})
+        by_weight = product["pricingUnit"] == "kg"
+
+        async def matched(old: dict[str, Any]) -> dict[str, Any]:
+            return {
+                "exactProductId": product["id"],
+                # A product by weight has a weight, any other a quantity.
+                **(
+                    {"estimatedWeightKg": old["estimatedWeightKg"] or "1"}
+                    if by_weight
+                    else {"quantity": old["quantity"]}
+                    if old["quantity"]
+                    else {}
+                ),
+                **({"notes": old["notes"]} if old["notes"] else {}),
+            }
+
+        coordinator = self.config_entry.runtime_data
+        try:
+            await coordinator.replace_item(
+                self._chosen["household_id"],
+                self._chosen["list_id"],
+                self._chosen["item_id"],
+                matched,
+                name=product["nameHe"],
+                only_open=True,
+            )
+        except AuthExpired:
+            return self._reconnect()
+        except NotFound:
+            await coordinator.async_refresh()
+            return await self._offer_items({"base": "item_gone"})
+        except AdifliError as error:
+            await coordinator.async_refresh()
+            return self._product_form({"base": _failure(error)})
+        self._picked = True
+        await coordinator.async_refresh()
+        return await self._offer_items({})
+
+    def _reconnect(self) -> ConfigFlowResult:
+        self.config_entry.async_start_reauth(self.hass)
+        return self.async_abort(reason="reauth_needed")

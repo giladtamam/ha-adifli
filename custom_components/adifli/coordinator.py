@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -81,6 +83,56 @@ class AdifliCoordinator(DataUpdateCoordinator[dict[str, ListState | None]]):
     def names(self, list_id: str) -> dict[str, str]:
         """Catalog product names by item id, as the price reads gave them."""
         return self._prices[list_id].names if list_id in self._prices else {}
+
+    async def replace_item(
+        self,
+        household_id: str,
+        list_id: str,
+        item_id: str,
+        new_item: Callable[[dict[str, Any]], Any],
+        *,
+        done: bool | None = None,
+        name: str | None = None,
+        only_open: bool = False,
+    ) -> dict[str, Any]:
+        """Put a new item in an item's place: Adifli's rename and re-match.
+
+        Adifli can change neither an item's name nor its product. The list is
+        read first, so an item removed (or, with `only_open`, ticked) in the
+        app meanwhile is not brought back: that is `NotFound`. `new_item` is
+        awaited with the old item and gives the body of the new one. The new
+        item is added before the old one goes, so a failure never loses it.
+        """
+        current = await self.client.list(household_id, list_id)
+        old = next((item for item in current["items"] if item["id"] == item_id), None)
+        if old is None or (only_open and old["done"]):
+            raise NotFound(item_id)
+        created = await self.client.add_item(household_id, list_id, await new_item(old))
+        if name:
+            # Shown at once, before the price read names the product.
+            self._prices.setdefault(list_id, _Prices()).names[created["id"]] = name
+        if old["done"] if done is None else done:
+            await self.client.update_item(
+                household_id, list_id, created["id"], {"done": True}
+            )
+        # Gone already when someone removed it in the app in this very moment.
+        with contextlib.suppress(NotFound):
+            await self.client.delete_item(household_id, list_id, item_id)
+        try:
+            await self.client.reorder_items(
+                household_id,
+                list_id,
+                [
+                    created["id"] if item["id"] == item_id else item["id"]
+                    for item in current["items"]
+                ],
+            )
+        except AuthExpired:
+            raise
+        except AdifliError as error:
+            # Replaced, only not in its old place: it stays last.
+            _LOGGER.debug("Item %s left at the end: %s", created["id"], error)
+        return created
 
     async def _async_update_data(self) -> dict[str, ListState | None]:
         data: dict[str, ListState | None] = {}

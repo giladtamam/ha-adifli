@@ -173,12 +173,15 @@ custom card is a second deliverable (JS, its own HACS category).
   My Branch sells. Otherwise it is left out (an unknown or stale branch
   answers 400 or 503).
 - Labels: the suggestion's `nameHe`; plus brand and size when the answer has
-  them (a search with a branch returns neither; names carry them); a `:kg`
-  product ends with "(by weight)" from the translations.
+  them (a search with a branch returns neither; names carry them). As built,
+  a `:kg` product is not marked: a selector's labels have no translation
+  route, and produce is plain from its name.
 - A product that is already an unticked item of that list is left out of the
   suggestions (the server allows the same product twice; the list should not
   get it by accident). When that leaves none, it counts as nothing found.
-- `no_match` goes to the search step. The server's model fallback is capped
+- `no_match` goes to the search step. As built there is no second try
+  without the branch: a product My Branch does not sell would get no price
+  there, which is what the pick is for. The server's model fallback is capped
   per account and shares the account's daily typed turns with the assistant;
   it is only reached on a search that found nothing, never in the
   background.

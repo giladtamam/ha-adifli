@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -174,7 +173,6 @@ class AdifliTodoList(AdifliListEntity, TodoListEntity):
         name: str | None,
         notes: str | None,
         status: TodoItemStatus | None,
-        amount: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Add a free-text item.
 
@@ -187,7 +185,6 @@ class AdifliTodoList(AdifliListEntity, TodoListEntity):
             self._list_id,
             {
                 "householdProductId": product["id"],
-                **(amount or {}),
                 **({"notes": notes.strip()} if notes and notes.strip() else {}),
             },
         )
@@ -198,35 +195,34 @@ class AdifliTodoList(AdifliListEntity, TodoListEntity):
         return created
 
     async def _replace(self, old: dict[str, Any], item: TodoItem) -> None:
-        """Rename: Adifli has none, so a new item takes the old one's place.
+        """Rename: a free-text item of the new name takes the old one's place.
 
-        The new item is added first, so a failure never loses the old one. It
-        keeps the amount, the notes and the tick.
+        It keeps the amount, the notes and the tick.
         """
         client = self.coordinator.client
-        before = [each["id"] for each in self.state_of_list.list["items"]]
-        amount = {
-            key: old[key]
-            for key in ("quantity", "estimatedWeightKg")
-            if old[key] is not None
-        }
-        created = await self._add(item.summary, item.description, item.status, amount)
-        # Gone already when someone removed it in the app meanwhile.
-        with contextlib.suppress(NotFound):
-            await client.delete_item(self._household_id, self._list_id, old["id"])
-        try:
-            order = [uid for uid in await self._order() if uid != created["id"]]
-            # After the nearest item that stood before the old one and is
-            # still on the list.
-            earlier = before[: before.index(old["id"])]
-            after = next((uid for uid in reversed(earlier) if uid in order), None)
-            order.insert(0 if after is None else order.index(after) + 1, created["id"])
-            await client.reorder_items(self._household_id, self._list_id, order)
-        except AuthExpired:
-            raise
-        except AdifliError as error:
-            # Renamed, only not in its old place: it stays last.
-            _LOGGER.debug("Renamed item %s left at the end: %s", created["id"], error)
+
+        async def renamed(current: dict[str, Any]) -> dict[str, Any]:
+            product = await client.create_product(
+                self._household_id, (item.summary or "").strip()
+            )
+            notes = (item.description or "").strip()
+            return {
+                "householdProductId": product["id"],
+                **{
+                    key: current[key]
+                    for key in ("quantity", "estimatedWeightKg")
+                    if current[key] is not None
+                },
+                **({"notes": notes} if notes else {}),
+            }
+
+        await self.coordinator.replace_item(
+            self._household_id,
+            self._list_id,
+            old["id"],
+            renamed,
+            done=item.status == TodoItemStatus.COMPLETED,
+        )
 
     async def _change(self, write: Callable[[], Awaitable[None]]) -> None:
         """Write to Adifli, say why when it fails, and read the list again."""
