@@ -42,6 +42,11 @@ async def async_setup_entry(
     )
 
 
+def _same(name: str) -> str:
+    """A product name as Adifli compares it."""
+    return name.strip().casefold()
+
+
 class AdifliTodoList(AdifliListEntity, TodoListEntity):
     """The list's items, in the list's order."""
 
@@ -96,14 +101,20 @@ class AdifliTodoList(AdifliListEntity, TodoListEntity):
         async def write() -> None:
             # The card sends the name with every tick: only a different name
             # is a rename.
-            if item.summary and item.summary.strip() != name.strip():
+            # Adifli matches product names without case, so neither is that.
+            if item.summary and _same(item.summary) != _same(name):
                 await self._replace(current, item)
                 return
             changes: dict[str, Any] = {}
             if done != current["done"]:
                 changes["done"] = done
-            if (item.description or None) != current["notes"]:
-                changes["notes"] = item.description or None
+            notes = (item.description or "").strip() or None
+            # A tick by voice carries no description: that is not "clear the
+            # notes". The card sends the notes along with every tick.
+            if notes != current["notes"] and not (
+                item.description is None and "done" in changes
+            ):
+                changes["notes"] = notes
             if changes:
                 await client.update_item(
                     self._household_id, self._list_id, current["id"], changes
@@ -177,7 +188,7 @@ class AdifliTodoList(AdifliListEntity, TodoListEntity):
             {
                 "householdProductId": product["id"],
                 **(amount or {}),
-                **({"notes": notes} if notes else {}),
+                **({"notes": notes.strip()} if notes and notes.strip() else {}),
             },
         )
         if status == TodoItemStatus.COMPLETED:

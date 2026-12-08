@@ -246,6 +246,31 @@ async def test_a_tick_from_the_card_which_sends_the_name_too_is_not_a_rename(
     assert writes(api) == [("PATCH", f"{ITEMS_URL}/{MILK}", {"done": True})]
 
 
+async def test_a_tick_by_voice_which_carries_no_notes_leaves_the_notes(
+    hass: HomeAssistant, api, entry
+) -> None:
+    api.patch(f"{ITEMS_URL}/{TOMATOES}", json=fixture("list")["items"][1])
+    await setup(hass, entry)
+
+    # As Assist's "complete item" intent calls the entity.
+    entity = hass.data["todo"].get_entity(TODO)
+    await entity.async_update_todo_item(
+        TodoItem(uid=TOMATOES, summary="עגבניות", status=TodoItemStatus.COMPLETED)
+    )
+
+    assert writes(api) == [("PATCH", f"{ITEMS_URL}/{TOMATOES}", {"done": True})]
+
+
+async def test_a_name_that_differs_only_by_spaces_is_not_a_rename(
+    hass: HomeAssistant, api, entry
+) -> None:
+    await setup(hass, entry)
+
+    await update_item(hass, CANDLES, rename=" נרות שבת ")
+
+    assert writes(api) == []
+
+
 async def test_an_update_that_changes_nothing_writes_nothing(
     hass: HomeAssistant, api, entry
 ) -> None:
@@ -264,7 +289,7 @@ async def test_a_changed_description_changes_the_notes_and_an_emptied_one_clears
     await setup(hass, entry)
 
     await update_item(hass, MILK, description="דל לקטוז")
-    await update_item(hass, TOMATOES, description="")
+    await update_item(hass, TOMATOES, description="   ")
 
     assert writes(api) == [
         ("PATCH", f"{ITEMS_URL}/{MILK}", {"notes": "דל לקטוז"}),
@@ -309,6 +334,54 @@ async def test_a_renamed_item_keeps_its_amount_notes_tick_and_place(
             {"itemIds": [MILK, NEW_ITEM, FROM_THE_APP, CANDLES, COFFEE]},
         ),
     ]
+
+
+@pytest.mark.parametrize(
+    ("renamed", "left_in_adifli", "order"),
+    [
+        # The first item stays first.
+        (MILK, [TOMATOES, CANDLES, COFFEE], [NEW_ITEM, TOMATOES, CANDLES, COFFEE]),
+        # The candles before the coffee were removed in the app meanwhile:
+        # the place is after the tomatoes, the nearest one still there.
+        (
+            COFFEE,
+            [MILK, TOMATOES, FROM_THE_APP],
+            [MILK, TOMATOES, NEW_ITEM, FROM_THE_APP],
+        ),
+    ],
+)
+async def test_a_renamed_item_stands_after_the_nearest_item_that_stood_before_it(
+    hass: HomeAssistant, api, entry, renamed: str, left_in_adifli, order
+) -> None:
+    await setup(hass, entry)
+    adifli_now_has(api, [*left_in_adifli, NEW_ITEM])
+    api.post(PRODUCTS_URL, status=201, json=product(NEW_PRODUCT, "אחר"))
+    api.post(ITEMS_URL, status=201, json=free_text_item(NEW_ITEM, NEW_PRODUCT, "אחר"))
+    api.delete(f"{ITEMS_URL}/{renamed}", status=204)
+    api.put(ORDER_URL, json=fixture("list"))
+
+    await update_item(hass, renamed, rename="אחר", description="חדש")
+
+    assert writes(api)[1][2]["notes"] == "חדש"
+    assert writes(api)[-1] == ("PUT", ORDER_URL, {"itemIds": order})
+
+
+async def test_a_connection_that_ends_while_placing_a_renamed_item_asks_to_reconnect(
+    hass: HomeAssistant, api, entry
+) -> None:
+    await setup(hass, entry)
+    adifli_now_has(api, [MILK, CANDLES, COFFEE, NEW_ITEM])
+    api.post(PRODUCTS_URL, status=201, json=product(NEW_PRODUCT, "אחר"))
+    api.post(ITEMS_URL, status=201, json=free_text_item(NEW_ITEM, NEW_PRODUCT, "אחר"))
+    api.delete(f"{ITEMS_URL}/{TOMATOES}", status=204)
+    api.put(ORDER_URL, status=401)
+
+    with pytest.raises(HomeAssistantError) as error:
+        await update_item(hass, TOMATOES, rename="אחר")
+    await hass.async_block_till_done()
+
+    assert error.value.translation_key == "connection_ended"
+    assert list(entry.async_get_active_flows(hass, {"reauth"}))
 
 
 async def test_a_rename_succeeds_when_the_old_item_is_gone_or_the_place_is_refused(

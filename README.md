@@ -8,6 +8,11 @@ or by voice ("add milk to the shopping list"). An item added in Home
 Assistant is a free-text item: to get its price, pick the exact product for
 it in the Adifli app.
 
+Adifli has no rename, so renaming an item in Home Assistant replaces it with
+a free-text item of the new name, in the same place and with the same
+amount, notes and tick. A renamed catalog product loses its price until you
+match it again in the app.
+
 ## What you get
 
 For every list you choose:
