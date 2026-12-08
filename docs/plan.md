@@ -337,10 +337,14 @@ moments as events, so an automation can notify a phone, speak or light up.
   with a recorded read.
 - When it runs: "announce" is a coordinator listener added after the
   platforms are set up, so it runs after every poll, failed ones too. It is
-  idempotent: it compares the price reads and the alert read the coordinator
-  holds with the store, and a second run over the same reads does nothing.
-  It does nothing at all while Home Assistant is still starting
-  (`hass.is_running` is false): automations attach their triggers only
+  idempotent: each price read and each alert read is compared with the
+  store once, at the first announce after it that is allowed to run; a poll
+  with no new price read changes nothing for that list. The known products
+  of a list are the products of the items that price read names (joined to
+  the list read of the same poll), and are replaced only then, so an item
+  added while price reads fail is still "not held" when they succeed again.
+  It does nothing at all unless `hass.state is CoreState.running` (not in
+  `starting` either): automations attach their triggers only
   once Home Assistant has started, and an event fired before that is seen
   by nobody and then stored as seen. After a restart the first poll after
   the start announces (within a minute). On a reload or a first install,
@@ -352,7 +356,11 @@ moments as events, so an automation can notify a phone, speak or light up.
   in between fires once more after the restart. Twice over never.
 - An event entity's state is the time of its last event in milliseconds,
   and a state trigger ignores a change to the same state. Fires on one
-  entity in one announce are therefore spaced 2 ms apart.
+  entity in one announce are therefore spaced 2 ms apart. The listener is
+  a plain callback, so the announce runs as a task: the store in memory is
+  updated before its first wait, so a refresh that lands during the waits
+  (after a to-do write) cannot fire the same event again. The listener is
+  removed on unload.
 - Alerts have their own 15-minute clock in the coordinator, one
   `GET /v1/customer/price-alerts` per connection. A failed read keeps the
   last answer out of the comparison (nothing fires, nothing is recorded)
@@ -361,10 +369,12 @@ moments as events, so an automation can notify a phone, speak or light up.
 - Blueprint: `mode: queued` (two events in one poll are two state writes,
   and the default mode would drop the second), a state trigger on the
   chosen event entities with `not_from: unavailable` and
-  `not_to: unavailable` (Home Assistant shows a restored entity as
-  unavailable until it is set up, and an unloading one as unavailable;
-  neither change is an event). The first event ever comes from `unknown`
-  and passes.
+  `not_to: [unavailable, unknown]` (Home Assistant shows a restored entity
+  as unavailable until it is set up, an unloading one as unavailable, and
+  one just enabled as unknown; none of these is an event). The first event
+  ever comes from `unknown` and passes.
+- README, one line: a promotion notifies for items that are on the list,
+  unticked, when it starts; an item added later is not announced.
 - Texts: `entity.event.<key>.name` and the event type names under
   `state_attributes.event_type.state`, in the three files.
 
@@ -384,8 +394,8 @@ moments as events, so an automation can notify a phone, speak or light up.
   attributes above; the same read again fires nothing.
 - Restart: with the store, nothing fires again. Set up while Home Assistant
   is not running, with a promotion that started while it was off: nothing
-  fires and the store is untouched until Home Assistant has started; the
-  next poll fires it once, and an automation made from the blueprint runs
+  fires and the store is untouched, also on a poll while the state is
+  `starting`; once it is `running` the next poll fires it once, and an automation made from the blueprint runs
   its action once.
 - An item added with a promotion that already runs (a product the list did
   not hold) fires nothing; a later new promotion on it fires.
@@ -401,7 +411,8 @@ moments as events, so an automation can notify a phone, speak or light up.
 - A list whose first price read fails records on the first one that
   succeeds, without firing. A list added by Reconfigure the same; a list
   taken out leaves the store.
-- An announce run twice over the same reads fires once.
+- An announce run twice over the same reads fires once. An item added
+  while price reads fail fires nothing when they succeed again.
 - Alerts: a known alert with a new `met.at` fires `met` with ₪ strings
   (`1290` agorot is `"12.90"`); the same `met.at` does not; `chain` and
   `branch` only when `currentBest.branchId` is `met.branchId`. A new alert
