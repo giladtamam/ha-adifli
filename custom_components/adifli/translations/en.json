@@ -55,6 +55,28 @@
       "items_without_price": {
         "name": "Items without a price"
       }
+    },
+    "event": {
+      "promotion": {
+        "name": "New promotion",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "started": "Started"
+            }
+          }
+        }
+      },
+      "price_alert": {
+        "name": "Price alert",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "met": "Met"
+            }
+          }
+        }
+      }
     }
   },
   "exceptions": {

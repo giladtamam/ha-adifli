@@ -55,6 +55,28 @@
       "items_without_price": {
         "name": "פריטים בלי מחיר"
       }
+    },
+    "event": {
+      "promotion": {
+        "name": "מבצע חדש",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "started": "התחיל"
+            }
+          }
+        }
+      },
+      "price_alert": {
+        "name": "התראת מחיר",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "met": "המחיר הגיע"
+            }
+          }
+        }
+      }
     }
   },
   "exceptions": {

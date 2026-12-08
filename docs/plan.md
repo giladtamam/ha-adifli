@@ -438,6 +438,19 @@ On the Pi, with the blueprint notifying the phone:
   otherwise this step is covered by the tests only, and the report says so).
 A real promotion cannot be made to start on demand.
 
+### As built (8 Dec 2026)
+
+- `news.py` holds the comparison and the store; `event.py` the two entities.
+- The promotion keys seen are kept through a read that shows none (they are
+  dropped only past their end), so the "no current My Branch is no read"
+  rule and the "compare each read once" marker change nothing a user can
+  see; both stay as the plan has them.
+- Home Assistant gives a removed device and its entity their old ids and
+  names back when they return, so keeping the connection's device at setup
+  only avoids the churn.
+- The blueprint's text for a met alert: product, price, "/ kg" when by
+  weight, and the chain and branch when known.
+
 ## v1.0: ready for the HACS list
 
 Checked against the HACS and Home Assistant docs on 8 Dec 2026:

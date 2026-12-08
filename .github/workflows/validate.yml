@@ -19,8 +19,6 @@ jobs:
       - uses: hacs/action@main
         with:
           category: integration
-          # Brand assets come with v1.0 (docs/plan.md).
-          ignore: brands
 
   tests:
     runs-on: ubuntu-latest

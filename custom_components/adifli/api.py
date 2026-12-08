@@ -157,6 +157,10 @@ class AdifliClient:
             "POST", f"/v1/households/{household_id}/products", json={"name": name}
         )
 
+    async def price_alerts(self) -> list[dict[str, Any]]:
+        """The account's price alerts (`priceAlertListResponseSchema`)."""
+        return (await self._request("GET", "/v1/customer/price-alerts"))["alerts"]
+
     async def resolve(self, text: str, branch_id: str | None) -> list[dict[str, Any]]:
         """Up to 10 catalog products for free text; none when nothing fits.
 

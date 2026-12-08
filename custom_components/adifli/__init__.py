@@ -13,8 +13,9 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from .api import AdifliClient, AdifliError
 from .const import CONF_LIST_ID, CONF_LISTS, DOMAIN
 from .coordinator import AdifliCoordinator
+from .news import News, store_of
 
-PLATFORMS = [Platform.SENSOR, Platform.TODO]
+PLATFORMS = [Platform.EVENT, Platform.SENSOR, Platform.TODO]
 
 type AdifliConfigEntry = ConfigEntry[AdifliCoordinator]
 
@@ -23,9 +24,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: AdifliConfigEntry) -> bo
     client = AdifliClient(async_get_clientsession(hass), entry.data[CONF_TOKEN])
     coordinator = AdifliCoordinator(hass, entry, client)
     await coordinator.async_config_entry_first_refresh()
+    coordinator.news = News(hass, entry, coordinator)
+    await coordinator.news.async_load()
     entry.runtime_data = coordinator
-    # A list taken out by Reconfigure leaves with its entities.
+    # A list taken out by Reconfigure leaves with its entities. The
+    # connection's own device (the price alerts) stays.
     selected = {(DOMAIN, chosen[CONF_LIST_ID]) for chosen in entry.data[CONF_LISTS]}
+    selected.add((DOMAIN, entry.entry_id))
     devices = dr.async_get(hass)
     for device in dr.async_entries_for_config_entry(devices, entry.entry_id):
         if not device.identifiers & selected:
@@ -33,6 +38,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: AdifliConfigEntry) -> bo
                 device.id, remove_config_entry_id=entry.entry_id
             )
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    # From here the events have their entities: after every poll, and once
+    # now for the first read.
+    entry.async_on_unload(coordinator.async_add_listener(coordinator.news.announce))
+    coordinator.news.announce()
     return True
 
 
@@ -49,3 +58,4 @@ async def async_remove_entry(hass: HomeAssistant, entry: AdifliConfigEntry) -> N
     client = AdifliClient(async_get_clientsession(hass), entry.data[CONF_TOKEN])
     with contextlib.suppress(AdifliError):
         await client.logout()
+    await store_of(hass, entry).async_remove()

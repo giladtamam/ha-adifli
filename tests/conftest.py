@@ -9,7 +9,10 @@ from typing import Any
 import pytest
 from homeassistant.const import CONF_TOKEN
 from pytest_homeassistant_custom_component.common import MockConfigEntry
-from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMocker
+from pytest_homeassistant_custom_component.test_util.aiohttp import (
+    AiohttpClientMocker,
+    AiohttpClientMockResponse,
+)
 
 from custom_components.adifli.const import (
     API_URL,
@@ -61,6 +64,44 @@ def entry(hass) -> MockConfigEntry:
     )
     config_entry.add_to_hass(hass)
     return config_entry
+
+
+ALERTS_URL = f"{API_URL}/v1/customer/price-alerts"
+
+
+def alerts_answer(alerts: list[dict]) -> dict:
+    """`priceAlertListResponseSchema` around these alerts."""
+    return {
+        "alerts": alerts,
+        "plan": "free",
+        "used": len(alerts),
+        "limit": 5,
+        "lastVisitedAt": None,
+        "hasMetSinceLastVisit": False,
+    }
+
+
+@pytest.fixture
+def aioclient_mock(aioclient_mock: AiohttpClientMocker) -> AiohttpClientMocker:
+    """The account's price alerts answer in every test: none, unless the
+    test sets `alerts` (a list of alerts, or a status for a failed read)."""
+    aioclient_mock.alerts = []
+
+    async def answer(method, url, data):
+        alerts = aioclient_mock.alerts
+        if isinstance(alerts, int):
+            return AiohttpClientMockResponse(method, url, status=alerts)
+        return AiohttpClientMockResponse(method, url, json=alerts_answer(alerts))
+
+    clear = aioclient_mock.clear_requests
+
+    def clear_requests() -> None:
+        clear()
+        aioclient_mock.get(ALERTS_URL, side_effect=answer)
+
+    aioclient_mock.clear_requests = clear_requests
+    aioclient_mock.get(ALERTS_URL, side_effect=answer)
+    return aioclient_mock
 
 
 @pytest.fixture

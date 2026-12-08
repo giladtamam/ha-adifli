@@ -1,0 +1,49 @@
+blueprint:
+  name: Adifli notification
+  description: >-
+    Do something when a promotion starts on an item of your list, or when a
+    price alert is met. `{{ message }}` is the text to send.
+  domain: automation
+  source_url: https://github.com/giladtamam/ha-adifli/blob/main/blueprints/automation/adifli/notify.yaml
+  homeassistant:
+    min_version: 2026.1.0
+  input:
+    events:
+      name: Events
+      description: New promotion (one per list) and Price alert.
+      selector:
+        entity:
+          multiple: true
+          filter:
+            - integration: adifli
+              domain: event
+    actions:
+      name: What to do
+      description: For example a notification to your phone with `{{ message }}`.
+      selector:
+        action: {}
+
+# Two events can come within the same minute: each one is handled.
+mode: queued
+max: 20
+
+triggers:
+  - trigger: state
+    entity_id: !input events
+    # Home Assistant starting, the integration reloading or an entity just
+    # enabled is not an event.
+    not_from: unavailable
+    not_to:
+      - unavailable
+      - unknown
+
+variables:
+  event: "{{ trigger.to_state.attributes }}"
+  message: >-
+    {% if event.event_type == 'met' -%}
+    {{ event.product }}: ₪{{ event.price }}{{ ' / kg' if event.per_kg }}{% if event.branch is defined %}, {{ event.chain }} {{ event.branch }}{% endif %}
+    {%- else -%}
+    {{ event.item }}: {{ event.promotion }}
+    {%- endif %}
+
+actions: !input actions

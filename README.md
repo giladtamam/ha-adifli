@@ -34,9 +34,45 @@ For every list you choose:
 | Possible saving | The difference between the two |
 | Items without a price | How many items still need their product picked, and which |
 | Items on promotion | How many items carry a promotion at your branch, and which |
+| New promotion (event) | Fires when a promotion starts on an item of the list |
+
+And one for the connection: **Price alert** (event), which fires when one of
+your Adifli price alerts is met.
 
 Prices are Adifli's final prices. A promotion is shown but never changes a
 total. Items are read every minute and prices every 15 minutes.
+
+## Notifications
+
+Home Assistant can tell you when a promotion starts on something on your
+list, or when a price alert is met.
+
+[![Import the blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fgiladtamam%2Fha-adifli%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fadifli%2Fnotify.yaml)
+
+Import the blueprint, choose the events and what to do, for example a
+notification to your phone with `{{ message }}` as its text.
+
+To write your own automation, trigger on the event entity's state:
+
+```yaml
+triggers:
+  - trigger: state
+    entity_id: event.shopping_new_promotion
+    not_from: unavailable
+    not_to: [unavailable, unknown]
+actions:
+  - action: notify.mobile_app_my_phone
+    data:
+      message: "{{ trigger.to_state.attributes.item }}: {{ trigger.to_state.attributes.promotion }}"
+```
+
+A promotion event carries `item`, `promotion`, `ends`, `restricted` and
+`branch`. A price alert event carries `product`, `price`, `target`, `per_kg`
+and, when known, `chain` and `branch`.
+
+A promotion notifies for items that are on the list, unticked, when it
+starts; an item added later is not announced. Price alerts are set in the
+Adifli app. Both are checked every 15 minutes.
 
 ## Install
 

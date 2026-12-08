@@ -7,7 +7,7 @@ import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
@@ -25,6 +25,9 @@ from .const import (
     PRICE_MISSES_ALLOWED,
     PRICES_INTERVAL,
 )
+
+if TYPE_CHECKING:
+    from .news import News
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -60,6 +63,8 @@ class _Prices:
     attempted_at: datetime | None = None
     misses: int = 0
     names: dict[str, str] = field(default_factory=dict)
+    # How many reads succeeded: the news compares each one once.
+    reads: int = 0
 
 
 class AdifliCoordinator(DataUpdateCoordinator[dict[str, ListState | None]]):
@@ -79,6 +84,15 @@ class AdifliCoordinator(DataUpdateCoordinator[dict[str, ListState | None]]):
         )
         self.client = client
         self._prices: dict[str, _Prices] = {}
+        # The account's price alerts as last read; None until read once.
+        self.alerts: list[dict[str, Any]] | None = None
+        self.alert_reads = 0
+        self._alerts_attempted_at: datetime | None = None
+        self.news: News
+
+    def price_reads(self, list_id: str) -> int:
+        """How many price reads of the list succeeded so far."""
+        return self._prices[list_id].reads if list_id in self._prices else 0
 
     def names(self, list_id: str) -> dict[str, str]:
         """Catalog product names by item id, as the price reads gave them."""
@@ -174,11 +188,30 @@ class AdifliCoordinator(DataUpdateCoordinator[dict[str, ListState | None]]):
                 data[list_id] = ListState(
                     current, await self._pricing(household_id, list_id, current)
                 )
+            await self._read_alerts()
         except AuthExpired as error:
             raise ConfigEntryAuthFailed from error
         except AdifliError as error:
             raise UpdateFailed(str(error)) from error
         return data
+
+    async def _read_alerts(self) -> None:
+        """The price alerts, on the prices' clock; a miss waits a round."""
+        now = dt_util.utcnow()
+        if (
+            self._alerts_attempted_at is not None
+            and now - self._alerts_attempted_at < PRICES_INTERVAL
+        ):
+            return
+        self._alerts_attempted_at = now
+        try:
+            self.alerts = await self.client.price_alerts()
+        except AuthExpired:
+            raise
+        except AdifliError as error:
+            _LOGGER.debug("Price alerts not read: %s", error)
+            return
+        self.alert_reads += 1
 
     async def _pricing(
         self, household_id: str, list_id: str, current: dict[str, Any]
@@ -213,6 +246,7 @@ class AdifliCoordinator(DataUpdateCoordinator[dict[str, ListState | None]]):
                 prices.pricing = None
             return prices.pricing
         prices.misses = 0
+        prices.reads += 1
         prices.items_key = items_key
         prices.pricing = pricing
         # A product the price read does not name keeps the name it had.

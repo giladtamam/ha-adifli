@@ -909,7 +909,7 @@ async def test_a_list_taken_out_by_reconfigure_leaves_with_its_entities(
     assert [
         device.identifiers
         for device in dr.async_entries_for_config_entry(device_registry, entry.entry_id)
-    ] == [{(DOMAIN, other_id)}]
+    ] == [{(DOMAIN, entry.entry_id)}, {(DOMAIN, other_id)}]
 
 
 async def test_items_get_their_names_a_minute_after_a_failed_price_read(
