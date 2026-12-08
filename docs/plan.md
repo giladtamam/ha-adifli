@@ -286,22 +286,30 @@ moments as events, so an automation can notify a phone, speak or light up.
 - `event.py`, two `EventEntity` classes. Fire with
   `_trigger_event(type, attributes)` then `async_write_ha_state()` (checked
   against the developer docs, 8 Dec 2026). No device class: the three that
-  exist are button, doorbell, motion. They are always available: an event
-  entity shows no data that can go stale, and going unavailable and back
-  would look like a new event to automations.
+  exist are button, doorbell, motion. They are available whenever the
+  integration is loaded, whatever the last poll did (the list entities' base
+  follows the coordinator, so the promotion entity overrides `available`,
+  and the alert entity, which has no list, has a small base of its own).
 - The connection's device has the identifier `(adifli, <entry id>)`; setup
   keeps it when it removes the devices of lists no longer selected.
 - What was already seen lives in a `Store` (`adifli.<entry id>`, version 1),
   not in entity state:
-  - per list: My Branch's id at the last recorded read, and the promotions
-    seen, `"<exactProductId>/<promotionId>"` to its `endsAt`. The product,
-    not the item id: a rename, a pick or a re-add of the same product does
-    not fire again. Free-text items have no price and so no promotion.
+  - per list: My Branch's id at the last recorded read, the catalog
+    products the list held then, and the promotions seen,
+    `"<exactProductId>/<promotionId>"` to its `endsAt`. The product, not the
+    item id: a rename, a pick or a re-add of the same product does not fire
+    again. The price read names items by `itemId` only; the product and the
+    tick come from the list read of the same poll, and a priced item no
+    longer on the list is skipped. Free-text items have no price and so no
+    promotion.
   - per alert id: the last `met.at` seen, with the alert's
     `targetPriceAgorot` and its area (latitude, longitude, radius).
 - **Record only, fire nothing** (the read is the new baseline):
-  - a list's first successful price read (after install, or after it was
-    added by Reconfigure; a failed read is not a first read);
+  - a list's first price read (after install, or after it was added by
+    Reconfigure): it knows no products yet, so the next rule covers it;
+  - a product the list did not hold at the last recorded read: an item just
+    added, or just given its product, with a promotion that already runs is
+    not news, and ten items added in the app are not ten notifications;
   - a price read whose My Branch id differs from the stored one (a new
     branch makes every promotion look new);
   - the first successful alert read;
@@ -309,26 +317,42 @@ moments as events, so an automation can notify a phone, speak or light up.
     server stamps `met.at` at once when an alert is set or edited below
     today's price, and the app does not ring for that either. A real
     crossing within the same 15 minutes as an edit is missed; accepted.
-- **Fire** `started`: a recorded list, same branch, an unticked item whose
-  product and promotion key is not stored. A ticked item's promotion is
+- **No read at all** (nothing recorded, fired or dropped): a failed price
+  read, and one whose `myBranch` is null or whose `myBranch.status` is not
+  `current`. Otherwise the day My Branch's prices come back every promotion
+  would fire at once.
+- **Fire** `started`: same branch, a product the list already held, an
+  unticked item whose product and promotion key is not stored. A ticked item's promotion is
   recorded without firing, so clearing the ticks after a shop sends nothing.
 - **Fire** `met`: a known alert, same target and area, a `met.at` that
-  differs from the stored one.
+  differs from the stored one. (The server never clears `met`. Saving an
+  alert in the app with the same target and area while it is below the
+  price re-stamps `met.at` and fires; the contract cannot tell that apart.
+  Accepted.)
 - A promotion key is dropped only when its `endsAt` is past
   (`dt_util.parse_datetime`, compared with `dt_util.utcnow()`; the value
   carries its offset) **and** the current read no longer shows it. Alert ids
   no longer in the answer are dropped. At setup, lists no longer selected
   are dropped from the store, so a list taken out and added again starts
   with a recorded read.
-- When it runs: the first refresh happens before the platforms exist, so
-  nothing is worked out inside it. Setup calls the coordinator's "announce"
-  after the platforms are set up, and the coordinator calls it after every
-  later poll: it compares the price reads and the alert read it holds with
-  the store, updates the store, hands each new event to the entity
+- When it runs: "announce" is a coordinator listener added after the
+  platforms are set up, so it runs after every poll, failed ones too. It is
+  idempotent: it compares the price reads and the alert read the coordinator
+  holds with the store, and a second run over the same reads does nothing.
+  It does nothing at all while Home Assistant is still starting
+  (`hass.is_running` is false): automations attach their triggers only
+  once Home Assistant has started, and an event fired before that is seen
+  by nobody and then stored as seen. After a restart the first poll after
+  the start announces (within a minute). On a reload or a first install,
+  Home Assistant is running, and setup also calls it once itself.
+- An announce updates the store, hands each new event to the entity
   registered for it (a disabled entity has none: the event is dropped,
   which is what disabled means), then saves the store at once when it
   changed (`Store.async_save`; changes are rare). Fire, then save: a crash
   in between fires once more after the restart. Twice over never.
+- An event entity's state is the time of its last event in milliseconds,
+  and a state trigger ignores a change to the same state. Fires on one
+  entity in one announce are therefore spaced 2 ms apart.
 - Alerts have their own 15-minute clock in the coordinator, one
   `GET /v1/customer/price-alerts` per connection. A failed read keeps the
   last answer out of the comparison (nothing fires, nothing is recorded)
@@ -336,9 +360,11 @@ moments as events, so an automation can notify a phone, speak or light up.
 - Removing the entry removes its store.
 - Blueprint: `mode: queued` (two events in one poll are two state writes,
   and the default mode would drop the second), a state trigger on the
-  chosen event entities with `not_from: unavailable` (Home Assistant shows
-  a restored entity as unavailable until it is set up; that change is not
-  an event). The first event ever comes from `unknown` and passes.
+  chosen event entities with `not_from: unavailable` and
+  `not_to: unavailable` (Home Assistant shows a restored entity as
+  unavailable until it is set up, and an unloading one as unavailable;
+  neither change is an event). The first event ever comes from `unknown`
+  and passes.
 - Texts: `entity.event.<key>.name` and the event type names under
   `state_attributes.event_type.state`, in the three files.
 
@@ -356,9 +382,15 @@ moments as events, so an automation can notify a phone, speak or light up.
 - Setup with promotions and met alerts already there fires nothing; a
   promotion that appears on a later price read fires once with the
   attributes above; the same read again fires nothing.
-- Restart: with the store, nothing fires again; a promotion that started
-  while Home Assistant was off fires once after setup (the announce after
-  the platforms), and the entity keeps its registry entry and name.
+- Restart: with the store, nothing fires again. Set up while Home Assistant
+  is not running, with a promotion that started while it was off: nothing
+  fires and the store is untouched until Home Assistant has started; the
+  next poll fires it once, and an automation made from the blueprint runs
+  its action once.
+- An item added with a promotion that already runs (a product the list did
+  not hold) fires nothing; a later new promotion on it fires.
+- A price read with My Branch `unavailable` or null changes nothing in the
+  store; when it is `current` again, promotions seen before fire nothing.
 - A ticked item's promotion fires nothing, also after it is unticked.
 - The same product under a new item id (after a pick) fires nothing.
 - A promotion absent for one read and back fires nothing; one with a new
@@ -369,6 +401,7 @@ moments as events, so an automation can notify a phone, speak or light up.
 - A list whose first price read fails records on the first one that
   succeeds, without firing. A list added by Reconfigure the same; a list
   taken out leaves the store.
+- An announce run twice over the same reads fires once.
 - Alerts: a known alert with a new `met.at` fires `met` with ₪ strings
   (`1290` agorot is `"12.90"`); the same `met.at` does not; `chain` and
   `branch` only when `currentBest.branchId` is `met.branchId`. A new alert
@@ -377,8 +410,8 @@ moments as events, so an automation can notify a phone, speak or light up.
   later records without firing. A failed alert read leaves the lists
   updating; 401 starts reauth.
 - The connection device and its entity survive a reload.
-- Two promotions in one read are two events (two state changes seen by a
-  listener).
+- Two promotions in one read: an automation made from the blueprint runs
+  its action twice. A reload of the integration runs it not at all.
 - Removing the entry removes the store.
 - The blueprint loads through Home Assistant's blueprint schema, is
   `queued`, and its default texts name only attributes the events have.
