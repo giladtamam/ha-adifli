@@ -137,75 +137,109 @@ The biggest gap after v0.2: an item added in Home Assistant is free text and
 has no price until someone picks its exact product, which only the app can
 do.
 
-### What the user does
+### What the user sees
 
-Settings, Devices & services, Adifli, **Configure**. Two steps, repeated:
+- A new sensor per list, **Items without a price**: the number of unticked
+  free-text items, with their names as an attribute. It is what tells people
+  there is something to do (a dashboard shows it; an automation can notify).
+- Settings, Devices & services, Adifli, **Configure**:
+  1. **Which item?** The unticked free-text items of every selected list,
+     as "item (list)". With none, the dialog says every item has its product.
+  2. **Which product?** Up to 10 products the catalog finds for the item's
+     name. Picking one goes back to step 1 without that item, so several are
+     matched in one visit. After the last one the dialog says so and closes.
+  - Only when the catalog finds nothing, or the name is shorter than 3 or
+    longer than 120 characters (the search's limits): **Search for**, a text
+    field to try other words, which leads to step 2.
 
-1. **Which item?** A list of the free-text items that are not ticked, of
-   every selected list, as "item (list)". When there are none the flow says
-   so and ends.
-2. **Which product?** Up to 10 products the catalog finds for the item's
-   name, as "name · brand · size" (a `:kg` product says "by weight"). First
-   choice: "Keep as free text". Picking a product goes back to step 1, so
-   several items are matched in one visit; closing the dialog ends it.
+Configure is for Home Assistant administrators only (all options flows
+are). Other members add and tick; the administrator, or anyone in the app,
+picks products. Accepted for v0.3.
 
-No custom card, no new entity, no service. The to-do card cannot show a
-picker, and a custom card is a second deliverable (JS, its own HACS
-category) for the same result.
+No custom card and no service: the to-do card cannot show a picker, and a
+custom card is a second deliverable (JS, its own HACS category).
 
 ### How
 
-- Options flow (`async_get_options_flow`), which stores nothing: it only
-  acts. The flow's last step is `async_abort(reason="done")`-style endings
-  via "no items left"; picking "Keep as free text" also returns to step 1
-  with that item left out for this visit.
-- Suggestions: `POST /v1/catalog/resolve` `{ text, branchId }`, with
-  `branchId` = `myBranch.branchId` of the list's last price read when it has
-  one, so products are those My Branch sells. `no_match` shows "The catalog
-  has nothing like this" with only "Keep as free text". The model fallback
-  of the route is capped per account by the server; one call per item
-  picked, never in the background.
-- Matching replaces the item, as a rename does (Adifli has no "change
-  product"): add an item with `exactProductId` = the suggestion's `id`, the
-  old notes and tick; for an `:each` product the old `quantity` (a free-text
-  item that had a weight gets quantity 1); for a `:kg` product the old
-  `estimatedWeightKg`, or `"1"` as the app sends. Then delete the old item
-  and put the new one in its place from the list as Adifli has it at that
-  moment. This is `_replace` in `todo.py`, moved to the coordinator so the
-  to-do entity and the flow share it. Add first, so a failure never loses
-  the item.
-- After a match the coordinator refreshes; the changed items make the price
-  read run at once, so the sensors and the item's catalog name follow within
-  seconds.
-- Errors, as form errors on step 2, the flow stays open: Adifli unreachable
-  or 429 ("cannot_connect"), list full or refused ("refused"), item gone
-  (back to step 1 with the list re-read). 401 aborts with `reauth_needed`
-  and starts reauth.
-- Texts in `strings.json`, `en.json`, `he.json`.
-- README: a "Prices for items you add" section with the three clicks.
+- Options flow (`async_get_options_flow`) that stores nothing. Every ending
+  is `async_abort` (it changes no options and reloads nothing):
+  `no_items`, `all_matched`, `not_loaded` (the entry is not loaded, so there
+  is no coordinator), `reauth_needed`.
+- Step 1 reads each selected list fresh from Adifli (not the last poll).
+- Suggestions: `POST /v1/catalog/resolve` `{ text, branchId? }`, called when
+  step 1 (or the search step) is submitted; its failures are errors on that
+  step. `branchId` is `myBranch.branch.id` of the list's last price read,
+  and only when `myBranch.status` is `current`: then the products are ones
+  My Branch sells. Otherwise it is left out (an unknown or stale branch
+  answers 400 or 503).
+- Labels: the suggestion's `nameHe`; plus brand and size when the answer has
+  them (a search with a branch returns neither; names carry them); a `:kg`
+  product ends with "(by weight)" from the translations.
+- A product that is already an unticked item of that list is left out of the
+  suggestions (the server allows the same product twice; the list should not
+  get it by accident). When that leaves none, it counts as nothing found.
+- `no_match` goes to the search step. The server's model fallback is capped
+  per account and shares the account's daily typed turns with the assistant;
+  it is only reached on a search that found nothing, never in the
+  background.
+- Matching replaces the item (Adifli has no "change product"). The replace
+  of `todo.py` moves to the coordinator as one function that takes the new
+  item's payload, so rename and match share it, and it first reads the list:
+  when the old item is gone or ticked meanwhile, nothing is added and step 1
+  shows "that item is no longer on the list". Then: add the item with
+  `exactProductId` = the suggestion's `id`, the old notes; for an `:each`
+  product the old `quantity` (an item that had a weight gets none, which is
+  1); for a `:kg` product the old `estimatedWeightKg`, or `"1"` as the app
+  sends. Delete the old item, then place the new one where it stood. Add
+  first, so a failure never loses the item. A full list (200 items) answers
+  409 on the add: shown as "refused", nothing changed.
+- The suggestion's name goes into the coordinator's names at once, so the
+  to-do never shows a product id while the price read is on its way. After a
+  match the coordinator refreshes; the changed items make the price read run
+  at once.
+- Errors, on the step that was submitted, the flow stays open:
+  unreachable, 429 or 503 ("cannot_connect"); 400 or 409 ("refused"). 401
+  aborts with `reauth_needed` and starts reauth.
+- Texts under `options.step`, `options.error`, `options.abort` (its own
+  copies of the shared ones) and the sensor's name, in `strings.json`,
+  `en.json`, `he.json`; a test compares the keys of the three files.
+- README: "Prices for items you add", with the sensor and the three clicks.
+
+### Next, not rejected
+
+- Matching at add time when the catalog itself (`via: "catalog"`) finds
+  exactly one product. Read after v0.3: how often that happens and whether
+  it is the product people then keep.
+- A custom card with the picker inline, for non-administrators.
 
 ### Not in v0.3
 
-- Matching at add time. The resolver gives candidates and no confidence;
-  a wrong product silently priced is worse than no price.
 - Un-matching (product back to free text): a rename does it.
 - Changing the amount of an item: the to-do entity has no field for it.
-- A "items without a price" sensor or a repair notice. If people do not
-  find Configure, add one then.
 
 ### Tests (network faked only)
 
-- Step 1 lists unticked free-text items of all selected lists and neither
-  catalog items nor ticked ones; with none, it ends saying so.
-- Step 2 sends the item's name and My Branch's id, shows the suggestions,
-  and with `no_match` only "Keep as free text".
+- The sensor counts unticked free-text items and names them.
+- Step 1 lists unticked free-text items of all selected lists, each with its
+  list (the same name on two lists is two choices), and neither catalog
+  items nor ticked ones; with none it ends with `no_items`; with the entry
+  not loaded, `not_loaded`.
+- Resolve gets the item's name; `branch.id` only when My Branch is
+  `current`, and no branch when `myBranch` is null or unavailable.
+- A name of 2 characters, and a `no_match`, lead to the search step; its
+  text is searched; `via: "model"` results are shown like any other.
+- A product already on the list is not offered.
 - Picking an `:each` product: add with `exactProductId`, quantity, notes;
   delete; order with the new item in the old place, built from a list that
-  changed in the app meanwhile. Picking a `:kg` product for an item with no
-  weight sends `"1"`.
-- A ticked state survives (covered by v0.2's replace tests once shared).
-- After a pick the flow is back on step 1 without that item.
-- 503 on resolve, 409 on add, 404 on the old item, 401: each as above.
+  changed in the app meanwhile; a refused order still succeeds. Picking a
+  `:kg` product for an item with no weight sends `"1"`.
+- The to-do shows the product's name right after the pick, before any price
+  read.
+- After a pick the flow is back on step 1 without that item; after the last
+  one it ends with `all_matched`.
+- The item deleted or ticked in the app between the steps: nothing is added,
+  step 1 says so.
+- 503 and 429 on resolve, 409 on add (full list), 401: each as above.
 - Mutation checks on the new lines, as in v0.2.
 
 ## Test install
