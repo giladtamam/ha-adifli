@@ -271,6 +271,55 @@ async def test_a_name_that_differs_only_by_spaces_is_not_a_rename(
     assert writes(api) == []
 
 
+async def test_notes_cleared_with_no_tick_are_cleared_and_edited_with_a_tick_are_written(
+    hass: HomeAssistant, api, entry
+) -> None:
+    api.patch(f"{ITEMS_URL}/{TOMATOES}", json=fixture("list")["items"][1])
+    api.patch(f"{ITEMS_URL}/{MILK}", json=fixture("list")["items"][0])
+    await setup(hass, entry)
+
+    # The card clears a description by sending none.
+    await update_item(hass, TOMATOES, description=None)
+    await update_item(hass, MILK, status="completed", description="דל לקטוז")
+
+    assert writes(api) == [
+        ("PATCH", f"{ITEMS_URL}/{TOMATOES}", {"notes": None}),
+        ("PATCH", f"{ITEMS_URL}/{MILK}", {"done": True, "notes": "דל לקטוז"}),
+    ]
+
+
+async def test_a_name_that_differs_only_by_case_is_not_a_rename(
+    hass: HomeAssistant, api, entry
+) -> None:
+    pricing = fixture("prices")
+    pricing["items"][0]["nameHe"] = "Tnuva Milk 3%"
+    api.clear_requests()
+    api.get(LIST_URL, json=fixture("list"))
+    api.get(PRICES_URL, json=pricing)
+    await setup(hass, entry)
+
+    await update_item(hass, MILK, rename="TNUVA MILK 3%")
+
+    assert writes(api) == []
+
+
+async def test_notes_typed_with_spaces_around_are_added_without_them_and_blank_ones_not(
+    hass: HomeAssistant, api, entry
+) -> None:
+    api.post(PRODUCTS_URL, status=201, json=product(NEW_PRODUCT, "חלב"))
+    api.post(ITEMS_URL, status=201, json=free_text_item(NEW_ITEM, NEW_PRODUCT, "חלב"))
+    await setup(hass, entry)
+    entity = hass.data["todo"].get_entity(TODO)
+
+    await entity.async_create_todo_item(TodoItem(summary="חלב", description=" 2 "))
+    await entity.async_create_todo_item(TodoItem(summary="חלב", description="  "))
+
+    assert [body for method, url, body in writes(api) if url == ITEMS_URL] == [
+        {"householdProductId": NEW_PRODUCT, "notes": "2"},
+        {"householdProductId": NEW_PRODUCT},
+    ]
+
+
 async def test_an_update_that_changes_nothing_writes_nothing(
     hass: HomeAssistant, api, entry
 ) -> None:
