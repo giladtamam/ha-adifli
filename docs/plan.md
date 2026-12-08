@@ -441,10 +441,12 @@ A real promotion cannot be made to start on demand.
 ### As built (8 Dec 2026)
 
 - `news.py` holds the comparison and the store; `event.py` the two entities.
-- The promotion keys seen are kept through a read that shows none (they are
-  dropped only past their end), so the "no current My Branch is no read"
-  rule and the "compare each read once" marker change nothing a user can
-  see; both stay as the plan has them.
+- An announce also waits for a poll that succeeded: after a failed one the
+  coordinator holds the old lists next to prices it may have read, and a
+  read compared then would be used up against the wrong list.
+- A stored promotion takes the end the latest read gives it, so one that is
+  extended is not dropped at its first end.
+- Dropping a list that is no longer selected is saved at once.
 - Home Assistant gives a removed device and its entity their old ids and
   names back when they return, so keeping the connection's device at setup
   only avoids the churn.

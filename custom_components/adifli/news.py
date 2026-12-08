@@ -72,6 +72,8 @@ class News:
             if list_id in selected
         }
         self._alerts = saved.get(ALERTS)
+        if len(self._lists) != len(saved.get("lists", {})):
+            await self._save()
 
     @callback
     def listen(self, key: str, fire: Fire) -> CALLBACK_TYPE:
@@ -93,6 +95,10 @@ class News:
         """
         if self._hass.state is not CoreState.running:
             return
+        # A failed poll leaves the last lists standing next to whatever
+        # prices it did read: they are compared when a poll succeeds.
+        if not self._coordinator.last_update_success:
+            return
         before = (repr(self._lists), repr(self._alerts))
         events = [*self._new_promotions(), *self._met_alerts()]
         if events or before != (repr(self._lists), repr(self._alerts)):
@@ -107,6 +113,9 @@ class News:
                 await asyncio.sleep(_APART)
             told.add(key)
             fire(event_type, attributes)
+        await self._save()
+
+    async def _save(self) -> None:
         await self._store.async_save({"lists": self._lists, ALERTS: self._alerts})
 
     def _new_promotions(self) -> list[tuple[str, str, dict[str, Any]]]:
@@ -142,9 +151,11 @@ class News:
                     continue
                 key = f"{product}/{promotion['promotionId']}"
                 shown.add(key)
-                if key in seen:
-                    continue
+                known = key in seen
+                # A promotion that was extended ends when it now says.
                 seen[key] = promotion["validity"]["endsAt"]
+                if known:
+                    continue
                 # News only for an item that was there, unticked, when the
                 # promotion started.
                 if product in held and not item["done"]:

@@ -442,6 +442,139 @@ async def test_a_read_without_a_current_my_branch_is_no_read(
     assert told == []
 
 
+async def test_an_item_added_while_my_branch_has_no_current_prices_is_not_news(
+    hass: HomeAssistant, api, entry, told, freezer: FrozenDateTimeFactory
+) -> None:
+    without_coffee = the_list()
+    without_coffee["items"] = without_coffee["items"][:3]
+    first = prices({MILK: promotion(MILK_DEAL)})
+    first["items"] = first["items"][:3]
+    adifli_has(api, without_coffee, first)
+    await setup(hass, entry)
+
+    # The coffee is added during the outage; the read still lists it.
+    running = {MILK: promotion(MILK_DEAL), COFFEE: promotion("old", "1+1")}
+    outage = prices({}, myBranch=my_branch(status="unavailable"))
+    for item in outage["items"]:
+        item["myBranch"] = None
+    adifli_has(api, the_list(), outage)
+    await next_price_read(hass, freezer)
+    adifli_has(api, the_list(), prices(running))
+    await next_price_read(hass, freezer)
+
+    assert told == []
+
+
+async def test_a_promotion_that_was_extended_is_not_news_after_its_first_end(
+    hass: HomeAssistant, api, entry, told, freezer: FrozenDateTimeFactory
+) -> None:
+    def until(day: int) -> dict:
+        ends = {
+            "validity": {
+                **promotion("x")["validity"],
+                "endsAt": f"2026-12-{day}T23:59:00.000+02:00",
+            }
+        }
+        return prices({MILK: promotion(MILK_DEAL, **ends)})
+
+    await setup(hass, entry)
+    adifli_has(api, the_list(), until(30))
+    await next_price_read(hass, freezer)
+
+    # Past the first end; gone for a read, and back.
+    freezer.move_to("2026-12-20T10:00:00+00:00")
+    adifli_has(api, the_list(), prices({}))
+    await next_price_read(hass, freezer)
+    adifli_has(api, the_list(), until(30))
+    await next_price_read(hass, freezer)
+
+    assert told == []
+
+
+async def test_a_poll_that_fails_uses_up_no_price_read(
+    hass: HomeAssistant, api, entry, told, freezer: FrozenDateTimeFactory
+) -> None:
+    other_id = "5d2f7c1a-3b64-4e8f-9a10-6c7d8e9f0a14"
+    other_url = f"{API_URL}/v1/households/{HOUSEHOLD_ID}/lists/{other_id}"
+    hass.config_entries.async_update_entry(
+        entry,
+        data={
+            **entry.data,
+            CONF_LISTS: [
+                {CONF_HOUSEHOLD_ID: HOUSEHOLD_ID, CONF_LIST_ID: list_id}
+                for list_id in (LIST_ID, other_id)
+            ],
+        },
+    )
+    party = {**fixture("list"), "id": other_id, "name": "Party", "items": []}
+    api.get(other_url, json=party)
+    api.get(f"{other_url}/prices", json=prices({}))
+    await setup(hass, entry)
+
+    # The weekly list's prices are read, then the party list ends the poll
+    # in failure.
+    adifli_has(
+        api,
+        the_list(),
+        prices({MILK: promotion(MILK_DEAL), TOMATOES: promotion("new", "1+1")}),
+    )
+    api.get(other_url, status=503)
+    await next_price_read(hass, freezer)
+    assert told == []
+
+    api.clear_requests()
+    api.get(LIST_URL, json=the_list())
+    api.get(other_url, json=party)
+    api.get(f"{other_url}/prices", json=prices({}))
+    freezer.tick(timedelta(minutes=1))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+
+    assert [attributes["promotion"] for _, attributes in told] == ["1+1"]
+
+
+async def test_the_events_stay_as_they_are_while_adifli_cannot_be_reached(
+    hass: HomeAssistant, api, entry, told, freezer: FrozenDateTimeFactory
+) -> None:
+    await setup(hass, entry)
+    api.clear_requests()
+    api.get(LIST_URL, status=503)
+
+    await next_price_read(hass, freezer)
+
+    assert hass.states.get("todo.qnyvt_lshbv").state == "unavailable"
+    assert hass.states.get(PROMOTION).state == "unknown"
+    assert hass.states.get(ALERT).state == "unknown"
+    assert told == []
+
+
+async def test_an_alert_met_while_home_assistant_was_off_fires_after_it_is_back(
+    hass: HomeAssistant, api, entry, told, freezer: FrozenDateTimeFactory
+) -> None:
+    api.alerts = [alert()]
+    await setup(hass, entry)
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+
+    api.alerts = [alert(LATER)]
+    await setup(hass, entry)
+
+    assert [attributes["price"] for _, attributes in told] == ["12.90"]
+
+
+async def test_a_product_the_price_read_does_not_name_is_told_by_the_name_it_had(
+    hass: HomeAssistant, api, entry, told, freezer: FrozenDateTimeFactory
+) -> None:
+    await setup(hass, entry)
+    unnamed = prices({MILK: promotion(MILK_DEAL), TOMATOES: promotion("new", "1+1")})
+    unnamed["items"][1]["nameHe"] = None
+    adifli_has(api, the_list(), unnamed)
+
+    await next_price_read(hass, freezer)
+
+    assert [attributes["item"] for _, attributes in told] == ["עגבניות"]
+
+
 async def test_a_list_whose_first_price_read_fails_starts_at_the_first_that_succeeds(
     hass: HomeAssistant, aioclient_mock, entry, told, freezer: FrozenDateTimeFactory
 ) -> None:
@@ -505,15 +638,24 @@ async def test_a_list_added_later_starts_recorded_and_one_taken_out_is_forgotten
             },
         )
 
+    def remembered() -> list[str]:
+        return list(hass_storage[f"{DOMAIN}.{entry.entry_id}"]["data"]["lists"])
+
     api.get(other_url, json={**fixture("list"), "id": other_id, "name": "Party"})
     api.get(f"{other_url}/prices", json=prices({COFFEE: promotion("party")}))
-    lists_are(other_id)
+    lists_are(LIST_ID, other_id)
     await restart(hass, entry)
 
     assert told == []
-    assert list(hass_storage[f"{DOMAIN}.{entry.entry_id}"]["data"]["lists"]) == [
-        other_id
-    ]
+    assert remembered() == [LIST_ID, other_id]
+
+    # Back to the weekly list alone, with nothing new on it: the party list
+    # is forgotten all the same, so adding it again would start recorded.
+    lists_are(LIST_ID)
+    await restart(hass, entry)
+
+    assert remembered() == [LIST_ID]
+    assert told == []
 
 
 async def test_an_alert_met_again_fires_with_its_price_and_branch(
