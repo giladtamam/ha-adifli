@@ -4,16 +4,22 @@
       "user": {
         "title": "Connect Adifli",
         "description": "In the Adifli app, open Settings and choose \"Connect Home Assistant\". Type the code it shows here. The code works for 10 minutes.",
-        "data": { "code": "Code" }
+        "data": {
+          "code": "Code"
+        }
       },
       "lists": {
         "title": "Choose lists",
-        "data": { "lists": "Lists to bring into Home Assistant" }
+        "data": {
+          "lists": "Lists to bring into Home Assistant"
+        }
       },
       "reauth_confirm": {
         "title": "Reconnect Adifli",
         "description": "The connection to Adifli ended. In the Adifli app, open Settings and choose \"Connect Home Assistant\", then type the new code here.",
-        "data": { "code": "Code" }
+        "data": {
+          "code": "Code"
+        }
       }
     },
     "error": {
@@ -34,13 +40,32 @@
   },
   "entity": {
     "sensor": {
-      "basket_my_branch": { "name": "Basket at My Branch" },
-      "cheapest_nearby_total": { "name": "Cheapest nearby" },
-      "potential_saving": { "name": "Possible saving" },
+      "basket_my_branch": {
+        "name": "Basket at My Branch"
+      },
+      "cheapest_nearby_total": {
+        "name": "Cheapest nearby"
+      },
+      "potential_saving": {
+        "name": "Possible saving"
+      },
       "items_on_promotion": {
-        "name": "Items on promotion",
-        "unit_of_measurement": "items"
+        "name": "Items on promotion"
       }
+    }
+  },
+  "exceptions": {
+    "cannot_connect": {
+      "message": "Adifli could not be reached. The list was not changed."
+    },
+    "connection_ended": {
+      "message": "The connection to Adifli ended. Reconnect it, then try again."
+    },
+    "refused": {
+      "message": "Adifli did not accept the change."
+    },
+    "item_gone": {
+      "message": "That item is no longer on the list."
     }
   }
 }

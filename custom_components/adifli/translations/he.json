@@ -4,16 +4,22 @@
       "user": {
         "title": "חיבור עדיפלי",
         "description": "באפליקציית עדיפלי פותחים את ההגדרות ובוחרים \"חיבור ל-Home Assistant\". מקלידים כאן את הקוד שמופיע. הקוד תקף ל-10 דקות.",
-        "data": { "code": "קוד" }
+        "data": {
+          "code": "קוד"
+        }
       },
       "lists": {
         "title": "בחירת רשימות",
-        "data": { "lists": "הרשימות שיופיעו ב-Home Assistant" }
+        "data": {
+          "lists": "הרשימות שיופיעו ב-Home Assistant"
+        }
       },
       "reauth_confirm": {
         "title": "חיבור מחדש של עדיפלי",
         "description": "החיבור לעדיפלי הסתיים. באפליקציית עדיפלי פותחים את ההגדרות ובוחרים \"חיבור ל-Home Assistant\", ומקלידים כאן את הקוד החדש.",
-        "data": { "code": "קוד" }
+        "data": {
+          "code": "קוד"
+        }
       }
     },
     "error": {
@@ -34,13 +40,32 @@
   },
   "entity": {
     "sensor": {
-      "basket_my_branch": { "name": "הסל בסניף שלי" },
-      "cheapest_nearby_total": { "name": "הזול ביותר בסביבה" },
-      "potential_saving": { "name": "חיסכון אפשרי" },
+      "basket_my_branch": {
+        "name": "הסל בסניף שלי"
+      },
+      "cheapest_nearby_total": {
+        "name": "הזול ביותר בסביבה"
+      },
+      "potential_saving": {
+        "name": "חיסכון אפשרי"
+      },
       "items_on_promotion": {
-        "name": "פריטים במבצע",
-        "unit_of_measurement": "פריטים"
+        "name": "פריטים במבצע"
       }
+    }
+  },
+  "exceptions": {
+    "cannot_connect": {
+      "message": "לא הצלחנו להגיע לעדיפלי. הרשימה לא השתנתה."
+    },
+    "connection_ended": {
+      "message": "החיבור לעדיפלי הסתיים. חברו אותו מחדש ונסו שוב."
+    },
+    "refused": {
+      "message": "עדיפלי לא קיבלה את השינוי."
+    },
+    "item_gone": {
+      "message": "הפריט כבר לא ברשימה."
     }
   }
 }

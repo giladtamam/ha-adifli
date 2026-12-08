@@ -3,8 +3,10 @@
 Your [Adifli](https://adifli.co.il) shopping lists in Home Assistant: each list
 as a to-do list, and what it costs at your branch and nearby.
 
-Version 0.1 reads lists and prices. Adding and ticking items from Home
-Assistant comes in 0.2.
+You can add, tick, edit, move and remove items from Home Assistant, by hand
+or by voice ("add milk to the shopping list"). An item added in Home
+Assistant is a free-text item: to get its price, pick the exact product for
+it in the Adifli app.
 
 ## What you get
 
@@ -12,7 +14,7 @@ For every list you choose:
 
 | Entity | Shows |
 | --- | --- |
-| To-do list | The list's items, ticked as in the app |
+| To-do list | The list's items; add, tick, edit, move and remove them |
 | Basket at My Branch | What the list costs at your branch, in ₪ |
 | Cheapest nearby | The lowest total nearby for the same items, and where |
 | Possible saving | The difference between the two |

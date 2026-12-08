@@ -67,11 +67,12 @@ Facts that shape the design:
 Attribute names are the contract's fields (`list-pricing.ts`); check them
 there before use and drop any that is not in the payload.
 
-Adding by voice: Assist calls `todo.add_item` with free text. Resolve it with
-`/v1/catalog/resolve`; on a confident match add the item with
-`exactProductId`. Otherwise reuse the Household Product with the same name,
-or create one, and add the item with `householdProductId` (an item always
-names exactly one of the two). Never block the add on the resolver.
+Adding by voice: Assist calls `todo.add_item` with free text. As built in
+v0.2, the item is always a free-text item: reuse the Household Product with
+the same name, or create one, and add the item with `householdProductId`.
+The resolver (`/v1/catalog/resolve`) is not used: it returns several
+candidates and no confidence, and a wrong product silently priced is worse
+than an unpriced item the user matches in the app.
 
 ## Integration layout
 

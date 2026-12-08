@@ -112,3 +112,47 @@ class AdifliClient:
         return await self._request(
             "GET", f"/v1/households/{household_id}/lists/{list_id}/prices"
         )
+
+    async def add_item(
+        self, household_id: str, list_id: str, item: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Add an item (`listItemCreateRequestSchema`); returns the item."""
+        return await self._request(
+            "POST", f"/v1/households/{household_id}/lists/{list_id}/items", json=item
+        )
+
+    async def update_item(
+        self, household_id: str, list_id: str, item_id: str, changes: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Tick, untick or edit an item (`listItemUpdateRequestSchema`)."""
+        return await self._request(
+            "PATCH",
+            f"/v1/households/{household_id}/lists/{list_id}/items/{item_id}",
+            json=changes,
+        )
+
+    async def delete_item(self, household_id: str, list_id: str, item_id: str) -> None:
+        await self._request(
+            "DELETE", f"/v1/households/{household_id}/lists/{list_id}/items/{item_id}"
+        )
+
+    async def reorder_items(
+        self, household_id: str, list_id: str, item_ids: list[str]
+    ) -> None:
+        """Set the order; every item of the list, each once."""
+        await self._request(
+            "PUT",
+            f"/v1/households/{household_id}/lists/{list_id}/items/order",
+            json={"itemIds": item_ids},
+        )
+
+    async def products(self, household_id: str) -> list[dict[str, Any]]:
+        """The household's own products: the names behind free-text items."""
+        return (await self._request("GET", f"/v1/households/{household_id}/products"))[
+            "products"
+        ]
+
+    async def create_product(self, household_id: str, name: str) -> dict[str, Any]:
+        return await self._request(
+            "POST", f"/v1/households/{household_id}/products", json={"name": name}
+        )
