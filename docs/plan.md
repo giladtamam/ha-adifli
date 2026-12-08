@@ -204,6 +204,8 @@ custom card is a second deliverable (JS, its own HACS category).
   add the product twice; with the old item gone (the answer was lost, the
   removal was not) the replace counts as done; when the list cannot be read,
   both stay. Two items can be put right by hand, a lost one cannot.
+  Known and left: when the add itself is applied but its answer is lost,
+  both items stay and the free-text one is removed by hand.
 - The suggestion's name goes into the coordinator's names at once, so the
   to-do never shows a product id while the price read is on its way. After a
   match the coordinator refreshes; the changed items make the price read run

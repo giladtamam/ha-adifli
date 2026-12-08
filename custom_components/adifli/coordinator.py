@@ -133,8 +133,12 @@ class AdifliCoordinator(DataUpdateCoordinator[dict[str, ListState | None]]):
             if after is None:
                 raise
             if any(item["id"] == item_id for item in after["items"]):
-                with contextlib.suppress(AdifliError):
+                try:
                     await self.client.delete_item(household_id, list_id, created["id"])
+                except AuthExpired:
+                    raise
+                except AdifliError:
+                    pass
                 raise
             # The old one is gone: the replace went through.
         if name:

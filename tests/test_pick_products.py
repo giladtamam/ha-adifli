@@ -52,13 +52,15 @@ CUCUMBERS_KG = "gtin:2000000000022:kg"
 
 
 OTHER_LIST = "5d2f7c1a-3b64-4e8f-9a10-6c7d8e9f0a13"
+OTHER_HOUSEHOLD = "0b8f6a52-1c9e-4a57-8f0e-2d6b1a9c7e42"
 GONE_LIST = "5d2f7c1a-3b64-4e8f-9a10-6c7d8e9f0a14"
 
 
 @pytest.fixture
 def hass_entry_two_lists(hass):
     """Adifli connected with the weekly list, a second one and one now gone."""
-    base = f"{API_URL}/v1/households/{HOUSEHOLD_ID}/lists"
+    # The second list is another household's.
+    base = f"{API_URL}/v1/households/{OTHER_HOUSEHOLD}/lists"
     config_entry = MockConfigEntry(
         domain=DOMAIN,
         title="Adifli",
@@ -67,8 +69,12 @@ def hass_entry_two_lists(hass):
             CONF_TOKEN: TOKEN,
             CONF_ACCOUNT_ID: ACCOUNT_ID,
             CONF_LISTS: [
-                {CONF_HOUSEHOLD_ID: HOUSEHOLD_ID, CONF_LIST_ID: list_id}
-                for list_id in (LIST_ID, OTHER_LIST, GONE_LIST)
+                {CONF_HOUSEHOLD_ID: household_id, CONF_LIST_ID: list_id}
+                for household_id, list_id in (
+                    (HOUSEHOLD_ID, LIST_ID),
+                    (OTHER_HOUSEHOLD, OTHER_LIST),
+                    (OTHER_HOUSEHOLD, GONE_LIST),
+                )
             ],
         },
     )
@@ -724,6 +730,35 @@ async def test_a_branch_the_catalog_no_longer_knows_is_searched_without_it(
         {"text": "חלב", "branchId": "osher-ad-segula"},
         {"text": "חלב"},
     ]
+
+
+async def test_a_connection_that_ends_while_taking_the_pick_back_asks_to_reconnect(
+    hass: HomeAssistant, api, entry
+) -> None:
+    adifli_has(api, items())
+    api.post(RESOLVE_URL, json=found(suggestion(MILK_3, "חלב תנובה 3% 1 ליטר")))
+    api.post(ITEMS_URL, status=201, json=MATCHED)
+    api.delete(f"{ITEMS_URL}/{MILK_FREE}", status=503)
+    api.delete(f"{ITEMS_URL}/{NEW_ITEM}", status=401)
+    await setup(hass, entry)
+    step = await answer(hass, await configure(hass, entry), item=key(MILK_FREE))
+
+    step = await answer(hass, step, product=MILK_3)
+
+    assert (step["type"], step["reason"]) == (FlowResultType.ABORT, "reauth_needed")
+
+
+async def test_a_catalog_that_cannot_be_reached_is_not_searched_again(
+    hass: HomeAssistant, api, entry
+) -> None:
+    adifli_has(api, items())
+    api.post(RESOLVE_URL, status=503)
+    await setup(hass, entry)
+
+    step = await answer(hass, await configure(hass, entry), item=key(MILK_FREE))
+
+    assert (step["step_id"], step["errors"]) == ("init", {"base": "cannot_connect"})
+    assert len(searches(api)) == 1
 
 
 async def test_the_same_name_on_two_lists_is_two_choices_and_a_list_that_is_gone_none(
