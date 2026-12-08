@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -19,6 +21,8 @@ from . import AdifliConfigEntry
 from .api import AdifliError, AuthExpired, NotFound, RateLimited, Unavailable
 from .const import CONF_HOUSEHOLD_ID, CONF_LIST_ID, CONF_LISTS, DOMAIN
 from .entity import AdifliListEntity
+
+_LOGGER = logging.getLogger(__name__)
 
 
 async def async_setup_entry(
@@ -87,19 +91,13 @@ class AdifliTodoList(AdifliListEntity, TodoListEntity):
         state = self.state_of_list
         name = state.item_name(current, self.coordinator.names(self._list_id))
         done = item.status == TodoItemStatus.COMPLETED
+        client = self.coordinator.client
 
         async def write() -> None:
-            if item.summary and item.summary != name:
-                # Adifli has no rename: a new item takes the old one's place.
-                order = [each["id"] for each in state.list["items"]]
-                created = await self._add(item.summary, item.description, item.status)
-                await self.coordinator.client.delete_item(
-                    self._household_id, self._list_id, current["id"]
-                )
-                order[order.index(current["id"])] = created["id"]
-                await self.coordinator.client.reorder_items(
-                    self._household_id, self._list_id, order
-                )
+            # The card sends the name with every tick: only a different name
+            # is a rename.
+            if item.summary and item.summary.strip() != name.strip():
+                await self._replace(current, item)
                 return
             changes: dict[str, Any] = {}
             if done != current["done"]:
@@ -107,7 +105,7 @@ class AdifliTodoList(AdifliListEntity, TodoListEntity):
             if (item.description or None) != current["notes"]:
                 changes["notes"] = item.description or None
             if changes:
-                await self.coordinator.client.update_item(
+                await client.update_item(
                     self._household_id, self._list_id, current["id"], changes
                 )
 
@@ -130,17 +128,19 @@ class AdifliTodoList(AdifliListEntity, TodoListEntity):
         self, uid: str, previous_uid: str | None = None
     ) -> None:
         """Put the item after `previous_uid`, or first."""
-        self._item(uid)
-        order = [
-            item["id"] for item in self.state_of_list.list["items"] if item["id"] != uid
-        ]
-        position = 0
-        if previous_uid is not None:
-            self._item(previous_uid)
-            position = order.index(previous_uid) + 1
-        order.insert(position, uid)
+        if uid == previous_uid:
+            return
 
         async def write() -> None:
+            # The order must name every item, so it starts from the list as
+            # it is now, not as it was at the last poll.
+            order = await self._order()
+            if uid not in order or previous_uid not in (None, *order):
+                raise NotFound(uid)
+            order.remove(uid)
+            order.insert(
+                0 if previous_uid is None else order.index(previous_uid) + 1, uid
+            )
             await self.coordinator.client.reorder_items(
                 self._household_id, self._list_id, order
             )
@@ -154,25 +154,29 @@ class AdifliTodoList(AdifliListEntity, TodoListEntity):
                 return item
         raise HomeAssistantError(translation_domain=DOMAIN, translation_key="item_gone")
 
+    async def _order(self) -> list[str]:
+        current = await self.coordinator.client.list(self._household_id, self._list_id)
+        return [item["id"] for item in current["items"]]
+
     async def _add(
-        self, name: str | None, notes: str | None, status: TodoItemStatus | None
+        self,
+        name: str | None,
+        notes: str | None,
+        status: TodoItemStatus | None,
+        amount: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Add a free-text item: the household's product of that name, or a new one."""
+        """Add a free-text item.
+
+        Creating a Household Product whose name exists returns that product.
+        """
         client = self.coordinator.client
-        name = (name or "").strip()
-        product = next(
-            (
-                product
-                for product in await client.products(self._household_id)
-                if product["name"] == name
-            ),
-            None,
-        ) or await client.create_product(self._household_id, name)
+        product = await client.create_product(self._household_id, (name or "").strip())
         created = await client.add_item(
             self._household_id,
             self._list_id,
             {
                 "householdProductId": product["id"],
+                **(amount or {}),
                 **({"notes": notes} if notes else {}),
             },
         )
@@ -182,8 +186,39 @@ class AdifliTodoList(AdifliListEntity, TodoListEntity):
             )
         return created
 
+    async def _replace(self, old: dict[str, Any], item: TodoItem) -> None:
+        """Rename: Adifli has none, so a new item takes the old one's place.
+
+        The new item is added first, so a failure never loses the old one. It
+        keeps the amount, the notes and the tick.
+        """
+        client = self.coordinator.client
+        before = [each["id"] for each in self.state_of_list.list["items"]]
+        amount = {
+            key: old[key]
+            for key in ("quantity", "estimatedWeightKg")
+            if old[key] is not None
+        }
+        created = await self._add(item.summary, item.description, item.status, amount)
+        # Gone already when someone removed it in the app meanwhile.
+        with contextlib.suppress(NotFound):
+            await client.delete_item(self._household_id, self._list_id, old["id"])
+        try:
+            order = [uid for uid in await self._order() if uid != created["id"]]
+            # After the nearest item that stood before the old one and is
+            # still on the list.
+            earlier = before[: before.index(old["id"])]
+            after = next((uid for uid in reversed(earlier) if uid in order), None)
+            order.insert(0 if after is None else order.index(after) + 1, created["id"])
+            await client.reorder_items(self._household_id, self._list_id, order)
+        except AuthExpired:
+            raise
+        except AdifliError as error:
+            # Renamed, only not in its old place: it stays last.
+            _LOGGER.debug("Renamed item %s left at the end: %s", created["id"], error)
+
     async def _change(self, write: Callable[[], Awaitable[None]]) -> None:
-        """Write to Adifli, say why when it fails, then read the list again."""
+        """Write to Adifli, say why when it fails, and read the list again."""
         try:
             await write()
         except AuthExpired as error:
@@ -191,17 +226,17 @@ class AdifliTodoList(AdifliListEntity, TodoListEntity):
             raise HomeAssistantError(
                 translation_domain=DOMAIN, translation_key="connection_ended"
             ) from error
-        except NotFound as error:
-            await self.coordinator.async_refresh()
-            raise HomeAssistantError(
-                translation_domain=DOMAIN, translation_key="item_gone"
-            ) from error
-        except (Unavailable, RateLimited) as error:
-            raise HomeAssistantError(
-                translation_domain=DOMAIN, translation_key="cannot_connect"
-            ) from error
         except AdifliError as error:
+            # Part of the change may have gone through: show what is there.
+            await self.coordinator.async_refresh()
+            key = (
+                "item_gone"
+                if isinstance(error, NotFound)
+                else "cannot_connect"
+                if isinstance(error, (Unavailable, RateLimited))
+                else "refused"
+            )
             raise HomeAssistantError(
-                translation_domain=DOMAIN, translation_key="refused"
+                translation_domain=DOMAIN, translation_key=key
             ) from error
         await self.coordinator.async_refresh()

@@ -56,7 +56,7 @@
   },
   "exceptions": {
     "cannot_connect": {
-      "message": "Adifli could not be reached. The list was not changed."
+      "message": "Adifli could not be reached. Try again."
     },
     "connection_ended": {
       "message": "The connection to Adifli ended. Reconnect it, then try again."

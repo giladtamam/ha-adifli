@@ -6,6 +6,7 @@ from datetime import timedelta
 
 import pytest
 from freezegun.api import FrozenDateTimeFactory
+from homeassistant.components.todo import TodoItem, TodoItemStatus
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import CONF_TOKEN, STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant
@@ -88,6 +89,7 @@ async def test_the_list_is_a_todo_list_named_as_in_adifli(
 
 
 ITEMS_URL = f"{LIST_URL}/items"
+ORDER_URL = f"{ITEMS_URL}/order"
 PRODUCTS_URL = f"{API_URL}/v1/households/{HOUSEHOLD_ID}/products"
 MILK, TOMATOES, CANDLES, COFFEE = (
     f"a1000000-0000-4000-8000-00000000000{n}" for n in (1, 2, 3, 4)
@@ -95,17 +97,41 @@ MILK, TOMATOES, CANDLES, COFFEE = (
 CANDLES_PRODUCT = "b2000000-0000-4000-8000-000000000001"
 NEW_PRODUCT = "b2000000-0000-4000-8000-000000000009"
 NEW_ITEM = "a1000000-0000-4000-8000-000000000009"
+# An item someone added in the app after Home Assistant's last read.
+FROM_THE_APP = "a1000000-0000-4000-8000-000000000008"
 
 
-def new_item(product_id: str, name: str, notes: str | None = None) -> dict:
+def product(product_id: str, name: str) -> dict:
+    return {
+        "id": product_id,
+        "name": name,
+        "createdAt": "2026-12-01T08:00:00.000Z",
+        "updatedAt": "2026-12-01T08:00:00.000Z",
+    }
+
+
+def free_text_item(item_id: str, product_id: str, name: str, **fields) -> dict:
     return {
         **fixture("list")["items"][2],
-        "id": NEW_ITEM,
+        "id": item_id,
         "householdProductId": product_id,
         "householdProductName": name,
-        "notes": notes,
+        "notes": None,
         "done": False,
+        **fields,
     }
+
+
+def adifli_now_has(api, item_ids: list[str]) -> None:
+    """Change what Adifli answers from here on: the list holds these items."""
+    by_id = {item["id"]: item for item in fixture("list")["items"]}
+    items = [
+        by_id.get(item_id) or free_text_item(item_id, NEW_PRODUCT, "חדש")
+        for item_id in item_ids
+    ]
+    api.clear_requests()
+    api.get(LIST_URL, json={**fixture("list"), "items": items})
+    api.get(PRICES_URL, json=fixture("prices"))
 
 
 def writes(api) -> list[tuple]:
@@ -115,18 +141,40 @@ def writes(api) -> list[tuple]:
     ]
 
 
+def list_reads(api) -> int:
+    return sum(
+        1 for call in api.mock_calls if call[0] == "GET" and str(call[1]) == LIST_URL
+    )
+
+
+async def update_item(hass: HomeAssistant, item: str, **changes) -> None:
+    await hass.services.async_call(
+        "todo",
+        "update_item",
+        {"entity_id": TODO, "item": item, **changes},
+        blocking=True,
+    )
+
+
+async def move(client, uid: str, previous_uid: str | None = None) -> dict:
+    await client.send_json_auto_id(
+        {
+            "type": "todo/item/move",
+            "entity_id": TODO,
+            "uid": uid,
+            **({"previous_uid": previous_uid} if previous_uid else {}),
+        }
+    )
+    return await client.receive_json()
+
+
 async def test_an_item_added_in_home_assistant_becomes_a_free_text_item_in_adifli(
     hass: HomeAssistant, api, entry
 ) -> None:
-    api.get(PRODUCTS_URL, json={"products": []})
-    api.post(
-        PRODUCTS_URL,
-        status=201,
-        json={**fixture("list")["items"][2], "id": NEW_PRODUCT, "name": "חלב"},
-    )
-    api.post(ITEMS_URL, status=201, json=new_item(NEW_PRODUCT, "חלב"))
+    api.post(PRODUCTS_URL, status=201, json=product(NEW_PRODUCT, "חלב"))
+    api.post(ITEMS_URL, status=201, json=free_text_item(NEW_ITEM, NEW_PRODUCT, "חלב"))
     await setup(hass, entry)
-    reads = api.call_count
+    reads = list_reads(api)
 
     await hass.services.async_call(
         "todo", "add_item", {"entity_id": TODO, "item": " חלב "}, blocking=True
@@ -137,28 +185,19 @@ async def test_an_item_added_in_home_assistant_becomes_a_free_text_item_in_adifl
         ("POST", ITEMS_URL, {"householdProductId": NEW_PRODUCT}),
     ]
     # The list is read again at once, not a minute later.
-    assert ("GET", LIST_URL) in [
-        (call[0], str(call[1])) for call in api.mock_calls[reads:]
-    ]
+    assert list_reads(api) == reads + 1
 
 
-async def test_an_added_item_reuses_the_households_product_of_that_name(
+async def test_an_added_item_takes_the_product_adifli_answers_with_and_its_notes(
     hass: HomeAssistant, api, entry
 ) -> None:
-    api.get(
-        PRODUCTS_URL,
-        json={
-            "products": [
-                {
-                    "id": CANDLES_PRODUCT,
-                    "name": "נרות שבת",
-                    "createdAt": "2026-12-01T08:00:00.000Z",
-                    "updatedAt": "2026-12-01T08:00:00.000Z",
-                }
-            ]
-        },
+    # Adifli answers 200 with the household's product of that name.
+    api.post(PRODUCTS_URL, status=200, json=product(CANDLES_PRODUCT, "נרות שבת"))
+    api.post(
+        ITEMS_URL,
+        status=201,
+        json=free_text_item(NEW_ITEM, CANDLES_PRODUCT, "נרות שבת", notes="2"),
     )
-    api.post(ITEMS_URL, status=201, json=new_item(CANDLES_PRODUCT, "נרות שבת", "2"))
     await setup(hass, entry)
 
     await hass.services.async_call(
@@ -169,7 +208,8 @@ async def test_an_added_item_reuses_the_households_product_of_that_name(
     )
 
     assert writes(api) == [
-        ("POST", ITEMS_URL, {"householdProductId": CANDLES_PRODUCT, "notes": "2"})
+        ("POST", PRODUCTS_URL, {"name": "נרות שבת"}),
+        ("POST", ITEMS_URL, {"householdProductId": CANDLES_PRODUCT, "notes": "2"}),
     ]
 
 
@@ -180,23 +220,40 @@ async def test_ticking_and_unticking_an_item_ticks_it_in_adifli(
     api.patch(f"{ITEMS_URL}/{CANDLES}", json=fixture("list")["items"][2])
     await setup(hass, entry)
 
-    await hass.services.async_call(
-        "todo",
-        "update_item",
-        {"entity_id": TODO, "item": MILK, "status": "completed"},
-        blocking=True,
-    )
-    await hass.services.async_call(
-        "todo",
-        "update_item",
-        {"entity_id": TODO, "item": "נרות שבת", "status": "needs_action"},
-        blocking=True,
-    )
+    await update_item(hass, MILK, status="completed")
+    await update_item(hass, "נרות שבת", status="needs_action")
 
     assert writes(api) == [
         ("PATCH", f"{ITEMS_URL}/{MILK}", {"done": True}),
         ("PATCH", f"{ITEMS_URL}/{CANDLES}", {"done": False}),
     ]
+
+
+async def test_a_tick_from_the_card_which_sends_the_name_too_is_not_a_rename(
+    hass: HomeAssistant, api, entry
+) -> None:
+    pricing = fixture("prices")
+    pricing["items"][0]["nameHe"] = " חלב 3% 1 ליטר "
+    api.clear_requests()
+    api.get(LIST_URL, json=fixture("list"))
+    api.get(PRICES_URL, json=pricing)
+    api.patch(f"{ITEMS_URL}/{MILK}", json=fixture("list")["items"][0])
+    await setup(hass, entry)
+
+    # Home Assistant strips the name the card sends back.
+    await update_item(hass, MILK, rename="חלב 3% 1 ליטר", status="completed")
+
+    assert writes(api) == [("PATCH", f"{ITEMS_URL}/{MILK}", {"done": True})]
+
+
+async def test_an_update_that_changes_nothing_writes_nothing(
+    hass: HomeAssistant, api, entry
+) -> None:
+    await setup(hass, entry)
+
+    await update_item(hass, MILK, status="needs_action")
+
+    assert writes(api) == []
 
 
 async def test_a_changed_description_changes_the_notes_and_an_emptied_one_clears_them(
@@ -206,18 +263,8 @@ async def test_a_changed_description_changes_the_notes_and_an_emptied_one_clears
     api.patch(f"{ITEMS_URL}/{TOMATOES}", json=fixture("list")["items"][1])
     await setup(hass, entry)
 
-    await hass.services.async_call(
-        "todo",
-        "update_item",
-        {"entity_id": TODO, "item": MILK, "description": "דל לקטוז"},
-        blocking=True,
-    )
-    await hass.services.async_call(
-        "todo",
-        "update_item",
-        {"entity_id": TODO, "item": TOMATOES, "description": ""},
-        blocking=True,
-    )
+    await update_item(hass, MILK, description="דל לקטוז")
+    await update_item(hass, TOMATOES, description="")
 
     assert writes(api) == [
         ("PATCH", f"{ITEMS_URL}/{MILK}", {"notes": "דל לקטוז"}),
@@ -225,33 +272,78 @@ async def test_a_changed_description_changes_the_notes_and_an_emptied_one_clears
     ]
 
 
-async def test_a_renamed_item_is_replaced_in_its_place(
+async def test_a_renamed_item_keeps_its_amount_notes_tick_and_place(
     hass: HomeAssistant, api, entry
 ) -> None:
-    api.get(PRODUCTS_URL, json={"products": []})
-    api.post(
-        PRODUCTS_URL,
-        status=201,
-        json={**fixture("list")["items"][2], "id": NEW_PRODUCT, "name": "עגבניות שרי"},
-    )
-    api.post(ITEMS_URL, status=201, json=new_item(NEW_PRODUCT, "עגבניות שרי", "בשלות"))
-    api.delete(f"{ITEMS_URL}/{TOMATOES}", status=204)
-    api.put(f"{ITEMS_URL}/order", status=204)
     await setup(hass, entry)
-
-    await hass.services.async_call(
-        "todo",
-        "update_item",
-        {"entity_id": TODO, "item": TOMATOES, "rename": "עגבניות שרי"},
-        blocking=True,
+    # Since the last read someone added an item in the app; after the rename
+    # the list holds it, and the new item at the end.
+    adifli_now_has(api, [MILK, FROM_THE_APP, CANDLES, COFFEE, NEW_ITEM])
+    api.post(PRODUCTS_URL, status=201, json=product(NEW_PRODUCT, "עגבניות שרי"))
+    api.post(
+        ITEMS_URL, status=201, json=free_text_item(NEW_ITEM, NEW_PRODUCT, "עגבניות שרי")
     )
+    api.patch(f"{ITEMS_URL}/{NEW_ITEM}", json=fixture("list")["items"][2])
+    api.delete(f"{ITEMS_URL}/{TOMATOES}", status=204)
+    api.put(ORDER_URL, json=fixture("list"))
+
+    await update_item(hass, TOMATOES, rename="עגבניות שרי", status="completed")
 
     assert writes(api) == [
         ("POST", PRODUCTS_URL, {"name": "עגבניות שרי"}),
-        ("POST", ITEMS_URL, {"householdProductId": NEW_PRODUCT, "notes": "בשלות"}),
+        (
+            "POST",
+            ITEMS_URL,
+            {
+                "householdProductId": NEW_PRODUCT,
+                "estimatedWeightKg": fixture("list")["items"][1]["estimatedWeightKg"],
+                "notes": "בשלות",
+            },
+        ),
+        ("PATCH", f"{ITEMS_URL}/{NEW_ITEM}", {"done": True}),
         ("DELETE", f"{ITEMS_URL}/{TOMATOES}", None),
-        ("PUT", f"{ITEMS_URL}/order", {"itemIds": [MILK, NEW_ITEM, CANDLES, COFFEE]}),
+        # Right after the milk, where the tomatoes stood.
+        (
+            "PUT",
+            ORDER_URL,
+            {"itemIds": [MILK, NEW_ITEM, FROM_THE_APP, CANDLES, COFFEE]},
+        ),
     ]
+
+
+async def test_a_rename_succeeds_when_the_old_item_is_gone_or_the_place_is_refused(
+    hass: HomeAssistant, api, entry
+) -> None:
+    await setup(hass, entry)
+    adifli_now_has(api, [MILK, CANDLES, COFFEE, NEW_ITEM])
+    api.post(PRODUCTS_URL, status=201, json=product(NEW_PRODUCT, "עגבניות שרי"))
+    api.post(
+        ITEMS_URL, status=201, json=free_text_item(NEW_ITEM, NEW_PRODUCT, "עגבניות שרי")
+    )
+    api.delete(f"{ITEMS_URL}/{TOMATOES}", status=404)
+    api.put(ORDER_URL, status=409, json={"error": "item_order_mismatch"})
+
+    await update_item(hass, TOMATOES, rename="עגבניות שרי")
+
+    assert [call[0] for call in writes(api)] == ["POST", "POST", "DELETE", "PUT"]
+
+
+async def test_a_rename_whose_removal_fails_says_so_and_shows_both_items(
+    hass: HomeAssistant, api, entry
+) -> None:
+    await setup(hass, entry)
+    adifli_now_has(api, [MILK, TOMATOES, CANDLES, COFFEE, NEW_ITEM])
+    api.post(PRODUCTS_URL, status=201, json=product(NEW_PRODUCT, "עגבניות שרי"))
+    api.post(
+        ITEMS_URL, status=201, json=free_text_item(NEW_ITEM, NEW_PRODUCT, "עגבניות שרי")
+    )
+    api.delete(f"{ITEMS_URL}/{TOMATOES}", status=503)
+
+    with pytest.raises(HomeAssistantError) as error:
+        await update_item(hass, TOMATOES, rename="עגבניות שרי")
+
+    assert error.value.translation_key == "cannot_connect"
+    assert len(await todo_items(hass)) == 5
 
 
 async def test_removing_items_removes_them_in_adifli_even_when_one_is_already_gone(
@@ -274,31 +366,49 @@ async def test_removing_items_removes_them_in_adifli_even_when_one_is_already_go
     ]
 
 
-async def test_moving_an_item_sends_the_whole_new_order(
+async def test_moving_an_item_orders_the_list_as_adifli_has_it_now(
     hass: HomeAssistant, api, entry, hass_ws_client
 ) -> None:
-    api.put(f"{ITEMS_URL}/order", status=204)
     await setup(hass, entry)
     client = await hass_ws_client(hass)
+    adifli_now_has(api, [MILK, TOMATOES, CANDLES, COFFEE, FROM_THE_APP])
+    api.put(ORDER_URL, json=fixture("list"))
 
-    await client.send_json_auto_id(
-        {
-            "type": "todo/item/move",
-            "entity_id": TODO,
-            "uid": COFFEE,
-            "previous_uid": MILK,
-        }
-    )
-    assert (await client.receive_json())["success"]
-    await client.send_json_auto_id(
-        {"type": "todo/item/move", "entity_id": TODO, "uid": CANDLES}
-    )
-    assert (await client.receive_json())["success"]
+    assert (await move(client, COFFEE, MILK))["success"]
+    assert (await move(client, CANDLES))["success"]
+    # Onto itself: nothing to do.
+    assert (await move(client, MILK, MILK))["success"]
 
     assert writes(api) == [
-        ("PUT", f"{ITEMS_URL}/order", {"itemIds": [MILK, COFFEE, TOMATOES, CANDLES]}),
-        ("PUT", f"{ITEMS_URL}/order", {"itemIds": [CANDLES, MILK, TOMATOES, COFFEE]}),
+        (
+            "PUT",
+            ORDER_URL,
+            {"itemIds": [MILK, COFFEE, TOMATOES, CANDLES, FROM_THE_APP]},
+        ),
+        (
+            "PUT",
+            ORDER_URL,
+            {"itemIds": [CANDLES, MILK, TOMATOES, COFFEE, FROM_THE_APP]},
+        ),
     ]
+
+
+async def test_moving_an_item_removed_in_the_app_says_it_is_gone_and_shows_the_list(
+    hass: HomeAssistant, api, entry, hass_ws_client
+) -> None:
+    await setup(hass, entry)
+    client = await hass_ws_client(hass)
+    adifli_now_has(api, [MILK, CANDLES, COFFEE])
+
+    moved = await move(client, TOMATOES, MILK)
+    after_one_gone = await move(client, COFFEE, TOMATOES)
+
+    assert not moved["success"]
+    assert "no longer on the list" in moved["error"]["message"]
+    assert not after_one_gone["success"]
+    assert "no longer on the list" in after_one_gone["error"]["message"]
+    assert writes(api) == []
+    assert len(await todo_items(hass)) == 3
 
 
 async def test_a_write_on_an_ended_connection_says_so_and_asks_to_reconnect(
@@ -308,12 +418,7 @@ async def test_a_write_on_an_ended_connection_says_so_and_asks_to_reconnect(
     await setup(hass, entry)
 
     with pytest.raises(HomeAssistantError) as error:
-        await hass.services.async_call(
-            "todo",
-            "update_item",
-            {"entity_id": TODO, "item": MILK, "status": "completed"},
-            blocking=True,
-        )
+        await update_item(hass, MILK, status="completed")
     await hass.async_block_till_done()
 
     assert error.value.translation_key == "connection_ended"
@@ -323,20 +428,45 @@ async def test_a_write_on_an_ended_connection_says_so_and_asks_to_reconnect(
     ] == ["reauth"]
 
 
-async def test_a_write_while_adifli_is_unreachable_says_the_list_was_not_changed(
-    hass: HomeAssistant, api, entry
+@pytest.mark.parametrize(
+    ("status", "message"),
+    [
+        (503, "cannot_connect"),
+        (429, "cannot_connect"),
+        (409, "refused"),
+        (400, "refused"),
+        (404, "item_gone"),
+    ],
+)
+async def test_a_refused_write_says_why_and_reads_the_list_again(
+    hass: HomeAssistant, api, entry, status: int, message: str
 ) -> None:
-    api.get(PRODUCTS_URL, status=503)
+    api.patch(f"{ITEMS_URL}/{MILK}", status=status)
     await setup(hass, entry)
+    reads = list_reads(api)
 
     with pytest.raises(HomeAssistantError) as error:
-        await hass.services.async_call(
-            "todo", "add_item", {"entity_id": TODO, "item": "חלב"}, blocking=True
-        )
+        await update_item(hass, MILK, status="completed")
 
-    assert error.value.translation_key == "cannot_connect"
-    assert writes(api) == []
-    assert hass.states.get(TODO).state == "3"
+    assert error.value.translation_key == message
+    assert list_reads(api) == reads + 1
+    assert not list(entry.async_get_active_flows(hass, {"reauth"}))
+
+
+async def test_an_item_added_as_done_is_ticked_in_adifli(
+    hass: HomeAssistant, api, entry
+) -> None:
+    api.post(PRODUCTS_URL, status=201, json=product(NEW_PRODUCT, "חלב"))
+    api.post(ITEMS_URL, status=201, json=free_text_item(NEW_ITEM, NEW_PRODUCT, "חלב"))
+    api.patch(f"{ITEMS_URL}/{NEW_ITEM}", json=fixture("list")["items"][2])
+    await setup(hass, entry)
+
+    entity = hass.data["todo"].get_entity(TODO)
+    await entity.async_create_todo_item(
+        TodoItem(summary="חלב", status=TodoItemStatus.COMPLETED)
+    )
+
+    assert writes(api)[-1] == ("PATCH", f"{ITEMS_URL}/{NEW_ITEM}", {"done": True})
 
 
 async def test_the_sensors_show_the_basket_at_my_branch_and_nearby(
