@@ -121,9 +121,9 @@ sensors unavailable after 2 misses.
 |---|---|---|
 | v0.1 | Config flow (link code), reauth, coordinator, 4 sensors, read-only todo | Installed on the Pi via HACS custom repo, sensors match the app's basket |
 | v0.2 | Todo writes (add, tick, edit, move, remove; added items are free text), two-way sync by polling | Done 8 Dec 2026: add, tick and remove from Home Assistant show in the app |
-| v0.3 | Pick the exact product for a free-text item (below) | An item added by voice gets its price after the user picks its product in Home Assistant |
-| v0.4 | Price alert / promotion events, a notification blueprint (below) | A phone notification fires from a promotion event on the Pi |
-| v1.0 | Brand images in the integration, a release, HACS default PR (below) | Listed in HACS |
+| v0.3 | Pick the exact product for a free-text item (below) | Built 8 Dec 2026; Configure offers the items on the Pi, a real pick is the owner's to try |
+| v0.4 | Price alert / promotion events, a notification blueprint (below) | Done 8 Dec 2026: on the Pi nothing fired at install, and a promotion taken out of the store fired once after a restart. The blueprint and the alert event are covered by tests only (the account has no alert) |
+| v1.0 | Brand images in the integration, a release, HACS default PR (below) | Icon and release v0.4.0 done 8 Dec 2026; the owner's `hacs/default` PR is what is left |
 
 HACS default needs: public repo, GitHub releases, hassfest and HACS actions
 green, description and topics on the repo, brand assets merged. The owner
