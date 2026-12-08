@@ -248,10 +248,17 @@ class PickProductsFlow(OptionsFlow):
             return await self._search(self._chosen["name"], "init")
         return await self._offer_items({})
 
-    async def _offer_items(self, errors: dict[str, str]) -> ConfigFlowResult:
+    @property
+    def _coordinator(self) -> Any:
+        """The entry's coordinator; None while the entry is not loaded."""
         if self.config_entry.state is not ConfigEntryState.LOADED:
+            return None
+        return self.config_entry.runtime_data
+
+    async def _offer_items(self, errors: dict[str, str]) -> ConfigFlowResult:
+        if self._coordinator is None:
             return self.async_abort(reason="not_loaded")
-        client = self.config_entry.runtime_data.client
+        client = self._coordinator.client
         self._items = {}
         try:
             for selected in self.config_entry.data[CONF_LISTS]:
@@ -325,17 +332,27 @@ class PickProductsFlow(OptionsFlow):
             return self._search_form(
                 {"base": "search_length"} if step == "search" else {}
             )
-        coordinator = self.config_entry.runtime_data
+        coordinator = self._coordinator
+        if coordinator is None:
+            return self.async_abort(reason="not_loaded")
         state = coordinator.data.get(self._chosen["list_id"])
         my_branch = state.pricing["myBranch"] if state and state.pricing else None
+        # Only what My Branch sells, while its prices are current.
+        branch_id = (
+            my_branch["branch"]["id"]
+            if my_branch and my_branch["status"] == "current"
+            else None
+        )
         try:
-            products = await coordinator.client.resolve(
-                text,
-                # Only what My Branch sells, while its prices are current.
-                my_branch["branch"]["id"]
-                if my_branch and my_branch["status"] == "current"
-                else None,
-            )
+            try:
+                products = await coordinator.client.resolve(text, branch_id)
+            except (AuthExpired, NotFound, Unavailable, RateLimited):
+                raise
+            except AdifliError:
+                # A branch the catalog no longer knows: search all of it.
+                if branch_id is None:
+                    raise
+                products = await coordinator.client.resolve(text, None)
         except AuthExpired:
             return self._reconnect()
         except AdifliError as error:
@@ -408,7 +425,9 @@ class PickProductsFlow(OptionsFlow):
                 **({"notes": old["notes"]} if old["notes"] else {}),
             }
 
-        coordinator = self.config_entry.runtime_data
+        coordinator = self._coordinator
+        if coordinator is None:
+            return self.async_abort(reason="not_loaded")
         try:
             await coordinator.replace_item(
                 self._chosen["household_id"],
@@ -424,8 +443,9 @@ class PickProductsFlow(OptionsFlow):
             await coordinator.async_refresh()
             return await self._offer_items({"base": "item_gone"})
         except AdifliError as error:
+            # Back to the items, read again: the list is as Adifli has it.
             await coordinator.async_refresh()
-            return self._product_form({"base": _failure(error)})
+            return await self._offer_items({"base": _failure(error)})
         self._picked = True
         await coordinator.async_refresh()
         return await self._offer_items({})

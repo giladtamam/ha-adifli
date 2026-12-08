@@ -91,7 +91,7 @@ class AdifliCoordinator(DataUpdateCoordinator[dict[str, ListState | None]]):
         item_id: str,
         new_item: Callable[[dict[str, Any]], Any],
         *,
-        done: bool | None = None,
+        done: bool = False,
         name: str | None = None,
         only_open: bool = False,
     ) -> dict[str, Any]:
@@ -101,23 +101,30 @@ class AdifliCoordinator(DataUpdateCoordinator[dict[str, ListState | None]]):
         read first, so an item removed (or, with `only_open`, ticked) in the
         app meanwhile is not brought back: that is `NotFound`. `new_item` is
         awaited with the old item and gives the body of the new one. The new
-        item is added before the old one goes, so a failure never loses it.
+        item is added before the old one goes, so a failure never loses it;
+        when the old one then cannot be removed, the new one is taken back,
+        so trying again never leaves two.
         """
         current = await self.client.list(household_id, list_id)
         old = next((item for item in current["items"] if item["id"] == item_id), None)
         if old is None or (only_open and old["done"]):
             raise NotFound(item_id)
         created = await self.client.add_item(household_id, list_id, await new_item(old))
+        try:
+            if done:
+                await self.client.update_item(
+                    household_id, list_id, created["id"], {"done": True}
+                )
+            # Gone already when someone removed it in the app in this moment.
+            with contextlib.suppress(NotFound):
+                await self.client.delete_item(household_id, list_id, item_id)
+        except AdifliError:
+            with contextlib.suppress(AdifliError):
+                await self.client.delete_item(household_id, list_id, created["id"])
+            raise
         if name:
             # Shown at once, before the price read names the product.
             self._prices.setdefault(list_id, _Prices()).names[created["id"]] = name
-        if old["done"] if done is None else done:
-            await self.client.update_item(
-                household_id, list_id, created["id"], {"done": True}
-            )
-        # Gone already when someone removed it in the app in this very moment.
-        with contextlib.suppress(NotFound):
-            await self.client.delete_item(household_id, list_id, item_id)
         try:
             await self.client.reorder_items(
                 household_id,
@@ -189,9 +196,10 @@ class AdifliCoordinator(DataUpdateCoordinator[dict[str, ListState | None]]):
         prices.misses = 0
         prices.items_key = items_key
         prices.pricing = pricing
+        # A product the price read does not name keeps the name it had.
         prices.names = {
-            item["itemId"]: item["nameHe"]
+            item["itemId"]: name
             for item in pricing["items"]
-            if item["nameHe"]
+            if (name := item["nameHe"] or prices.names.get(item["itemId"]))
         }
         return pricing

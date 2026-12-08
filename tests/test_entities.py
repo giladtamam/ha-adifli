@@ -454,22 +454,66 @@ async def test_a_rename_succeeds_when_the_old_item_just_went_or_the_place_is_ref
     assert [call[0] for call in writes(api)] == ["POST", "POST", "DELETE", "PUT"]
 
 
-async def test_a_rename_whose_removal_fails_says_so_and_shows_both_items(
+async def test_a_rename_whose_removal_fails_takes_the_new_item_back_and_says_so(
     hass: HomeAssistant, api, entry
 ) -> None:
-    await setup(hass, entry)
-    adifli_now_has(api, [MILK, TOMATOES, CANDLES, COFFEE, NEW_ITEM])
     api.post(PRODUCTS_URL, status=201, json=product(NEW_PRODUCT, "עגבניות שרי"))
     api.post(
         ITEMS_URL, status=201, json=free_text_item(NEW_ITEM, NEW_PRODUCT, "עגבניות שרי")
     )
     api.delete(f"{ITEMS_URL}/{TOMATOES}", status=503)
+    api.delete(f"{ITEMS_URL}/{NEW_ITEM}", status=204)
+    await setup(hass, entry)
 
     with pytest.raises(HomeAssistantError) as error:
         await update_item(hass, TOMATOES, rename="עגבניות שרי")
 
     assert error.value.translation_key == "cannot_connect"
-    assert len(await todo_items(hass)) == 5
+    # Trying again will not leave two.
+    assert [call[:2] for call in writes(api)[-2:]] == [
+        ("DELETE", f"{ITEMS_URL}/{TOMATOES}"),
+        ("DELETE", f"{ITEMS_URL}/{NEW_ITEM}"),
+    ]
+
+
+async def test_a_ticked_item_can_be_renamed_and_blank_notes_are_left_out(
+    hass: HomeAssistant, api, entry
+) -> None:
+    api.post(PRODUCTS_URL, status=201, json=product(NEW_PRODUCT, "נרות נשמה"))
+    api.post(
+        ITEMS_URL, status=201, json=free_text_item(NEW_ITEM, NEW_PRODUCT, "נרות נשמה")
+    )
+    api.patch(f"{ITEMS_URL}/{NEW_ITEM}", json=fixture("list")["items"][2])
+    api.delete(f"{ITEMS_URL}/{CANDLES}", status=204)
+    api.delete(f"{ITEMS_URL}/{TOMATOES}", status=204)
+    api.put(ORDER_URL, json=fixture("list"))
+    await setup(hass, entry)
+
+    await update_item(hass, CANDLES, rename="נרות נשמה")
+    await update_item(hass, TOMATOES, rename="נרות נשמה", description="  ")
+
+    bodies = [body for method, url, body in writes(api) if url == ITEMS_URL]
+    assert bodies[0] == {
+        "householdProductId": NEW_PRODUCT,
+        "quantity": fixture("list")["items"][2]["quantity"],
+    }
+    assert "notes" not in bodies[1]
+    assert ("PATCH", f"{ITEMS_URL}/{NEW_ITEM}", {"done": True}) in writes(api)
+
+
+async def test_a_product_the_price_read_stops_naming_keeps_its_name(
+    hass: HomeAssistant, api, entry, freezer: FrozenDateTimeFactory
+) -> None:
+    await setup(hass, entry)
+    unnamed = fixture("prices")
+    unnamed["items"][0]["nameHe"] = None
+    api.clear_requests()
+    api.get(LIST_URL, json=fixture("list"))
+    api.get(PRICES_URL, json=unnamed)
+
+    await tick(hass, freezer, minutes=15)
+
+    assert (await todo_items(hass))[0]["summary"] == "חלב 3% 1 ליטר"
 
 
 async def test_removing_items_removes_them_in_adifli_even_when_one_is_already_gone(
