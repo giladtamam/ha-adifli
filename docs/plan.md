@@ -184,7 +184,10 @@ custom card is a second deliverable (JS, its own HACS category).
   there, which is what the pick is for. The server's model fallback is capped
   per account and shares the account's daily typed turns with the assistant;
   it is only reached on a search that found nothing, never in the
-  background.
+  background. The one exception, as built: a 400 on a search with a branch
+  means the catalog no longer knows that branch, so the search runs once
+  more without it; the next price read sets the branch right. A 503 is
+  shown as "cannot be reached" and not retried.
 - Matching replaces the item (Adifli has no "change product"). The replace
   of `todo.py` moves to the coordinator as one function that takes the new
   item's payload, so rename and match share it, and it first reads the list:
@@ -196,6 +199,11 @@ custom card is a second deliverable (JS, its own HACS category).
   sends. Delete the old item, then place the new one where it stood. Add
   first, so a failure never loses the item. A full list (200 items) answers
   409 on the add: shown as "refused", nothing changed.
+- As built, when a step after the add fails, the list is read again: with
+  the old item still there the new one is taken back, so a retry does not
+  add the product twice; with the old item gone (the answer was lost, the
+  removal was not) the replace counts as done; when the list cannot be read,
+  both stay. Two items can be put right by hand, a lost one cannot.
 - The suggestion's name goes into the coordinator's names at once, so the
   to-do never shows a product id while the price read is on its way. After a
   match the coordinator refreshes; the changed items make the price read run

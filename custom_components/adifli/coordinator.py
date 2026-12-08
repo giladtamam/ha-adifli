@@ -102,8 +102,8 @@ class AdifliCoordinator(DataUpdateCoordinator[dict[str, ListState | None]]):
         app meanwhile is not brought back: that is `NotFound`. `new_item` is
         awaited with the old item and gives the body of the new one. The new
         item is added before the old one goes, so a failure never loses it;
-        when the old one then cannot be removed, the new one is taken back,
-        so trying again never leaves two.
+        when the old one then cannot be removed and is still on the list, the
+        new one is taken back, so trying again does not leave two.
         """
         current = await self.client.list(household_id, list_id)
         old = next((item for item in current["items"] if item["id"] == item_id), None)
@@ -118,10 +118,25 @@ class AdifliCoordinator(DataUpdateCoordinator[dict[str, ListState | None]]):
             # Gone already when someone removed it in the app in this moment.
             with contextlib.suppress(NotFound):
                 await self.client.delete_item(household_id, list_id, item_id)
-        except AdifliError:
-            with contextlib.suppress(AdifliError):
-                await self.client.delete_item(household_id, list_id, created["id"])
+        except AuthExpired:
             raise
+        except AdifliError:
+            # An answer can be lost after Adifli did the work. The new item is
+            # taken back only while the old one is seen to be there; when the
+            # list cannot be read, both stay: two, never none.
+            try:
+                after = await self.client.list(household_id, list_id)
+            except AuthExpired:
+                raise
+            except AdifliError:
+                after = None
+            if after is None:
+                raise
+            if any(item["id"] == item_id for item in after["items"]):
+                with contextlib.suppress(AdifliError):
+                    await self.client.delete_item(household_id, list_id, created["id"])
+                raise
+            # The old one is gone: the replace went through.
         if name:
             # Shown at once, before the price read names the product.
             self._prices.setdefault(list_id, _Prices()).names[created["id"]] = name

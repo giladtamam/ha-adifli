@@ -458,6 +458,151 @@ async def test_a_pick_whose_old_item_cannot_be_removed_is_taken_back_so_a_retry_
     assert key(MILK_FREE) in choices(step, "item")
 
 
+async def test_a_removal_whose_answer_is_lost_does_not_take_the_new_item_back(
+    hass: HomeAssistant, api, entry
+) -> None:
+    adifli_has(api, items())
+    api.post(RESOLVE_URL, json=found(suggestion(MILK_3, "חלב תנובה 3% 1 ליטר")))
+    api.post(ITEMS_URL, status=201, json=MATCHED)
+
+    async def removed_but_no_answer(method, url, data):
+        # Adifli removed the old item; the answer never arrived.
+        adifli_has(api, [MATCHED, *items()[1:]])
+        api.delete(f"{ITEMS_URL}/{NEW_ITEM}", status=204)
+        api.put(ORDER_URL, json=fixture("list"))
+        raise TimeoutError
+
+    api.delete(f"{ITEMS_URL}/{MILK_FREE}", side_effect=removed_but_no_answer)
+    await setup(hass, entry)
+    step = await answer(hass, await configure(hass, entry), item=key(MILK_FREE))
+
+    step = await answer(hass, step, product=MILK_3)
+
+    assert (step["step_id"], step["errors"]) == ("init", {})
+    # The new item stays, and takes the old one's place.
+    assert [call[:2] for call in writes(api)] == [("PUT", ORDER_URL)]
+    assert key(MILK_FREE) not in choices(step, "item")
+
+
+async def test_a_pick_that_fails_while_the_list_cannot_be_read_leaves_both_items(
+    hass: HomeAssistant, api, entry
+) -> None:
+    adifli_has(api, items())
+    api.post(RESOLVE_URL, json=found(suggestion(MILK_3, "חלב תנובה 3% 1 ליטר")))
+    api.post(ITEMS_URL, status=201, json=MATCHED)
+
+    async def adifli_goes_down(method, url, data):
+        api.clear_requests()
+        api.get(LIST_URL, status=503)
+        api.get(PRICES_URL, status=503)
+        api.delete(f"{ITEMS_URL}/{NEW_ITEM}", status=204)
+        raise TimeoutError
+
+    api.delete(f"{ITEMS_URL}/{MILK_FREE}", side_effect=adifli_goes_down)
+    await setup(hass, entry)
+    step = await answer(hass, await configure(hass, entry), item=key(MILK_FREE))
+
+    step = await answer(hass, step, product=MILK_3)
+
+    assert (step["type"], step["reason"]) == (FlowResultType.ABORT, "cannot_connect")
+    # Two, never none: nothing was removed blind.
+    assert writes(api) == []
+
+
+async def test_a_pick_on_the_second_list_is_written_to_that_list(
+    hass: HomeAssistant, api, hass_entry_two_lists
+) -> None:
+    entry, other_url, gone_url = hass_entry_two_lists
+    adifli_has(api, items())
+    api.get(
+        other_url,
+        json={
+            **fixture("list"),
+            "id": OTHER_LIST,
+            "name": "מסיבה",
+            "items": [free_text(MILK_FREE, "חלב")],
+        },
+    )
+    api.get(f"{other_url}/prices", json=fixture("prices"))
+    api.get(gone_url, status=404)
+    api.post(RESOLVE_URL, json=found(suggestion(MILK_3, "חלב תנובה 3% 1 ליטר")))
+    api.post(f"{other_url}/items", status=201, json=MATCHED)
+    api.delete(f"{other_url}/items/{MILK_FREE}", status=204)
+    api.put(f"{other_url}/items/order", json=fixture("list"))
+    await setup(hass, entry)
+    step = await answer(
+        hass, await configure(hass, entry), item=f"{OTHER_LIST}/{MILK_FREE}"
+    )
+
+    await answer(hass, step, product=MILK_3)
+
+    assert [call[:2] for call in writes(api)] == [
+        ("POST", f"{other_url}/items"),
+        ("DELETE", f"{other_url}/items/{MILK_FREE}"),
+        ("PUT", f"{other_url}/items/order"),
+    ]
+
+
+@pytest.mark.parametrize("at", ["search", "product"])
+async def test_adifli_unloaded_between_two_steps_says_so(
+    hass: HomeAssistant, api, entry, at: str
+) -> None:
+    adifli_has(api, items())
+    api.post(RESOLVE_URL, json=found(suggestion(MILK_3, "חלב תנובה 3% 1 ליטר")))
+    await setup(hass, entry)
+    step = await configure(hass, entry)
+    if at == "product":
+        step = await answer(hass, step, item=key(MILK_FREE))
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+    if at == "product":
+        step = await answer(hass, step, product=MILK_3)
+    else:
+        step = await answer(hass, step, item=key(MILK_FREE))
+
+    assert (step["type"], step["reason"]) == (FlowResultType.ABORT, "not_loaded")
+    assert writes(api) == []
+
+
+async def test_a_product_by_weight_gets_a_weight_and_the_notes_not_the_quantity(
+    hass: HomeAssistant, api, entry
+) -> None:
+    counted = [
+        {**item, "quantity": 2, "notes": "קטנים"} if item["id"] == CUCUMBERS else item
+        for item in items()
+    ]
+    adifli_has(api, counted)
+    api.post(RESOLVE_URL, json=found(suggestion(CUCUMBERS_KG, "מלפפונים")))
+    api.post(
+        ITEMS_URL, status=201, json={**fixture("list")["items"][1], "id": NEW_ITEM}
+    )
+    api.delete(f"{ITEMS_URL}/{CUCUMBERS}", status=204)
+    api.put(ORDER_URL, json=fixture("list"))
+    await setup(hass, entry)
+
+    step = await answer(hass, await configure(hass, entry), item=key(CUCUMBERS))
+    await answer(hass, step, product=CUCUMBERS_KG)
+
+    assert writes(api)[0][2] == {
+        "exactProductId": CUCUMBERS_KG,
+        "estimatedWeightKg": "1",
+        "notes": "קטנים",
+    }
+
+
+async def test_words_of_the_longest_length_are_searched(
+    hass: HomeAssistant, api, entry
+) -> None:
+    adifli_has(api, items())
+    api.post(RESOLVE_URL, json=found(suggestion(MILK_3, "חלב תנובה 3% 1 ליטר")))
+    await setup(hass, entry)
+    step = await answer(hass, await configure(hass, entry), item=key(TEA))
+
+    step = await answer(hass, step, text="ת" * 120)
+
+    assert step["step_id"] == "product"
+
+
 async def test_a_connection_that_ends_during_the_pick_asks_to_reconnect(
     hass: HomeAssistant, api, entry
 ) -> None:

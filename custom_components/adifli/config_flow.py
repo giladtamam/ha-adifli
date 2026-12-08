@@ -313,6 +313,8 @@ class PickProductsFlow(OptionsFlow):
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         """Other words to search for, when the item's name found nothing."""
+        if not self._chosen:
+            return await self._offer_items({})
         if user_input is None:
             return self._search_form({})
         return await self._search(user_input["text"], "search")
@@ -406,6 +408,8 @@ class PickProductsFlow(OptionsFlow):
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         """Which product? The item is replaced by it, in its place."""
+        if not self._chosen:
+            return await self._offer_items({})
         product = self._products.get((user_input or {}).get("product", ""))
         if product is None:
             return self._product_form({})
