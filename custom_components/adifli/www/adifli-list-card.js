@@ -20,6 +20,7 @@
       remove: "Remove",
       close: "Close",
       on_list: "On the list",
+      pick: "Pick a product for “{name}”",
     },
     he: {
       search: "הוספת מוצר",
@@ -38,11 +39,13 @@
       remove: "הסרה",
       close: "סגירה",
       on_list: "ברשימה",
+      pick: "בחירת מוצר עבור ״{name}״",
     },
   };
   const RTL = ["he", "ar", "fa", "ur"];
   const SEARCH_MIN = 3;
   const AMOUNT_WAIT = 600;
+  const TYPING_WAIT = 500;
   const RETRY_WAIT = 5000;
 
   // The amount after a tap on + (1) or − (-1); null when − removes the item.
@@ -115,6 +118,8 @@
     .result + .result { border-top: 1px solid var(--divider-color); }
     button.result:hover:not(:disabled) { background: var(--secondary-background-color); }
     .result.busy { opacity: 0.5; }
+    .results.loading { opacity: 0.6; }
+    .result.for { min-height: 0; padding-block: 6px; font-size: 0.85rem; }
     .muted { color: var(--secondary-text-color); }
     .rows { margin-top: 10px; }
     .row { display: flex; align-items: center; gap: 10px; padding: 8px 0;
@@ -128,6 +133,10 @@
       justify-content: center; background: #fff;
       color: var(--secondary-text-color); }
     .pic.none { background: var(--secondary-background-color); }
+    button.pick { color: var(--primary-color);
+      border: 1px dashed var(--primary-color); box-sizing: border-box; }
+    button.pick.on { border-style: solid;
+      background: color-mix(in srgb, var(--primary-color) 14%, transparent); }
     .pic img { width: 100%; height: 100%; object-fit: contain; }
     .what { flex: 1; min-width: 0; }
     .name { overflow-wrap: anywhere; line-height: 1.3; }
@@ -191,6 +200,9 @@
       this._searched = "";
       this._serial = 0;
       this._adding = null;
+      this._picking = null;
+      this._words = "";
+      this._typing = null;
       this._open = false;
       this._onReady = () => {
         // The websocket is back, maybe before Adifli is loaded again. The old
@@ -219,6 +231,9 @@
         this._results = null;
         this._searched = "";
         this._adding = null;
+        this._picking = null;
+        this._words = "";
+        clearTimeout(this._typing);
         this._open = false;
         this._lost = false;
         this._view = undefined;
@@ -271,6 +286,7 @@
     disconnectedCallback() {
       if (this._hass) this._hass.connection.removeEventListener("ready", this._onReady);
       clearTimeout(this._retry);
+      clearTimeout(this._typing);
       this._retry = null;
       // An amount still waiting is sent now, not lost.
       this._flush();
@@ -484,9 +500,38 @@
         });
     }
 
-    _search(text) {
+    // Every keystroke: the products follow a moment after the typing stops.
+    _typed() {
+      clearTimeout(this._typing);
+      const text = this._input.value.trim();
+      if (!text) {
+        if (this._results !== null || this._searching) this._close();
+        return;
+      }
+      this._words = text;
+      if (this._typedLabel) {
+        this._typedLabel.textContent = this._t("as_typed", { text });
+      }
+      if (text.length < SEARCH_MIN) {
+        this._search(text);
+        return;
+      }
+      this._typing = setTimeout(() => this._search(text, true), TYPING_WAIT);
+    }
+
+    // `quiet`: asked by the typing, not by Enter; a failure is not announced.
+    _search(text, quiet = false) {
+      clearTimeout(this._typing);
       if (!text) return;
+      if (
+        text === this._searched &&
+        !this._short &&
+        (this._searching || this._results !== null)
+      ) {
+        return; // Enter on words the typing already searched.
+      }
       const serial = ++this._serial;
+      this._words = text;
       if (text.length < SEARCH_MIN) {
         // Too short for the catalog ("תה"): it can still go on as typed.
         this._searching = false;
@@ -510,19 +555,34 @@
         (error) => {
           if (serial !== this._serial) return;
           this._searching = false;
-          this._say(error);
+          this._searched = "";
+          if (!quiet) this._say(error);
           this._drawResults();
         },
       );
     }
 
     _close() {
+      clearTimeout(this._typing);
       this._serial += 1;
       this._searching = false;
       this._results = null;
       this._searched = "";
+      this._words = "";
+      this._picking = null;
       if (this._input) this._input.value = "";
       this._drawResults();
+      this._drawRows();
+    }
+
+    // A free-text item gets its product: the search opens with its name.
+    _pick(item) {
+      this._close();
+      this._picking = item;
+      this._input.value = item.name;
+      this._search(item.name.trim());
+      this._drawRows();
+      this._input.focus();
     }
 
     _add(product) {
@@ -530,7 +590,10 @@
       this._adding = product.id;
       const serial = this._serial;
       this._drawResults();
-      this._send("adifli/add", { product_id: product.id }).then(
+      this._send("adifli/add", {
+        product_id: product.id,
+        ...(this._picking ? { replaces: this._picking.id } : {}),
+      }).then(
         () => {
           this._adding = null;
           // A search started meanwhile stays.
@@ -554,7 +617,7 @@
         .callService(
           "todo",
           "add_item",
-          { item: this._searched },
+          { item: this._words },
           { entity_id: this._config.entity },
         )
         .then(
@@ -582,9 +645,7 @@
         enterkeyhint: "search",
         autocomplete: "off",
         maxlength: 120,
-        oninput: () => {
-          if (!this._input.value && (this._results || this._searching)) this._close();
-        },
+        oninput: () => this._typed(),
       });
       this._closer = el(
         "button",
@@ -704,12 +765,16 @@
         box.replaceChildren();
         return;
       }
-      if (this._searching) {
+      this._typedLabel = null;
+      // While newer words are searched, the products found so far stay.
+      box.classList.toggle("loading", this._searching);
+      if (this._searching && this._results === null) {
         box.replaceChildren(
           el("div", { class: "result muted", text: this._t("searching") }),
         );
         return;
       }
+      const picking = this._picking;
       const busy = Boolean(this._adding);
       const rows = this._results.map((product) =>
         el(
@@ -742,25 +807,36 @@
           ),
         ),
       );
-      if (!rows.length && !this._short) {
+      if (!rows.length && !this._short && !this._searching) {
         rows.push(el("div", { class: "result muted", text: this._t("nothing") }));
       }
-      rows.push(
-        el(
-          "button",
-          {
-            type: "button",
-            class: `result typed${this._adding === "typed" ? " busy" : ""}`,
-            disabled: busy,
-            onclick: () => this._addTyped(),
-          },
-          el("div", { class: "pic none" }, icon("mdi:pencil-outline")),
+      if (picking) {
+        // The item keeps its words already: only a product is asked for.
+        rows.unshift(
           el("div", {
-            class: "what",
-            text: this._t("as_typed", { text: this._searched }),
+            class: "result muted for",
+            text: this._t("pick", { name: picking.name }),
           }),
-        ),
-      );
+        );
+      } else {
+        this._typedLabel = el("div", {
+          class: "what",
+          text: this._t("as_typed", { text: this._words }),
+        });
+        rows.push(
+          el(
+            "button",
+            {
+              type: "button",
+              class: `result typed${this._adding === "typed" ? " busy" : ""}`,
+              disabled: busy,
+              onclick: () => this._addTyped(),
+            },
+            el("div", { class: "pic none" }, icon("mdi:pencil-outline")),
+            this._typedLabel,
+          ),
+        );
+      }
       box.replaceChildren(...rows);
     }
 
@@ -797,7 +873,21 @@
           "data-item": item.id,
         },
         check,
-        this._picture(item.image),
+        item.product || item.done
+          ? this._picture(item.image)
+          : el(
+              "button",
+              {
+                type: "button",
+                class: `pic none pick${
+                  this._picking && this._picking.id === item.id ? " on" : ""
+                }`,
+                "aria-label": this._t("pick", { name: item.name }),
+                "data-key": `pick:${item.id}`,
+                onclick: () => this._pick(item),
+              },
+              icon("mdi:image-search-outline"),
+            ),
         what,
       );
       if (item.done) return row;

@@ -41,6 +41,7 @@ from .const import (
     CONF_LISTS,
     DOMAIN,
 )
+from .coordinator import matched_item
 
 CODE_SCHEMA = vol.Schema({vol.Required(CONF_CODE): str})
 
@@ -397,21 +398,9 @@ class PickProductsFlow(OptionsFlow):
         product = self._products.get((user_input or {}).get("product", ""))
         if product is None:
             return self._product_form({})
-        by_weight = product["pricingUnit"] == "kg"
 
         async def matched(old: dict[str, Any]) -> dict[str, Any]:
-            return {
-                "exactProductId": product["id"],
-                # A product by weight has a weight, any other a quantity.
-                **(
-                    {"estimatedWeightKg": old["estimatedWeightKg"] or "1"}
-                    if by_weight
-                    else {"quantity": old["quantity"]}
-                    if old["quantity"]
-                    else {}
-                ),
-                **({"notes": old["notes"]} if old["notes"] else {}),
-            }
+            return matched_item(product, old)
 
         coordinator = self._coordinator
         if coordinator is None:

@@ -358,6 +358,83 @@ const TESTS = {
     check($(card, "input").value === "חלב תנובה", "and the words");
   },
 
+  async "typing searches once, a moment after it stops, and Enter does not search again"() {
+    const hass = fakeHass();
+    hass.answers["adifli/search"] = () => ({ products: copy(PRODUCTS) });
+    const card = await mount(hass);
+    for (const text of ["קוט", "קוטג", "קוטג'"]) {
+      $(card, "input").value = text;
+      $(card, "input").dispatchEvent(new Event("input"));
+      await wait(100);
+    }
+    check(!hass.sent.length, "nothing while typing");
+    await wait(500);
+    const sent = sentOf(hass, "adifli/search");
+    check(sent.length === 1 && sent[0].text === "קוטג'", "one search, the last words");
+    check($$(card, ".results button.result").length === 3, "the products show");
+    $(card, "form").dispatchEvent(new Event("submit", { cancelable: true }));
+    await wait();
+    check(sentOf(hass, "adifli/search").length === 1, "Enter on the same words: no search");
+  },
+
+  async "while newer words are searched the old products stay, and the typed row follows"() {
+    const hass = fakeHass();
+    const answers = [];
+    hass.answers["adifli/search"] = () => new Promise((resolve) => answers.push(resolve));
+    const card = await mount(hass);
+    await search(card, "קוטג");
+    answers[0]({ products: copy(PRODUCTS) });
+    await wait();
+    $(card, "input").value = "קוטג' 5";
+    $(card, "input").dispatchEvent(new Event("input"));
+    check($(card, ".results .typed").textContent.includes("קוטג' 5"), "typed row follows");
+    await wait(600);
+    check($(card, ".results").classList.contains("loading"), "marked as loading");
+    check($$(card, ".results button.result").length === 3, "old products still there");
+    answers[1]({ products: [copy(PRODUCTS[0])] });
+    await wait();
+    check(!$(card, ".results").classList.contains("loading"), "done");
+    check($$(card, ".results button.result").length === 2, "the new products");
+  },
+
+  async "a search by typing that fails says nothing, one by Enter does"() {
+    const hass = fakeHass();
+    hass.answers["adifli/search"] = () => Promise.reject({ message: "no answer" });
+    const card = await mount(hass);
+    $(card, "input").value = "קוטג";
+    $(card, "input").dispatchEvent(new Event("input"));
+    await wait(600);
+    check(!hass.toasts.length, "quiet");
+    await search(card, "קוטג");
+    check(hass.toasts.length === 1, "Enter tries again and says why it failed");
+  },
+
+  async "a free-text row picks its product: the search opens with its name"() {
+    const hass = fakeHass();
+    hass.answers["adifli/search"] = () => ({ products: copy(PRODUCTS) });
+    const card = await mount(hass);
+    check(!$(row(card, "a"), ".pick"), "a product row has no pick button");
+    const pick = $(row(card, "c"), ".pick");
+    check(pick.getAttribute("aria-label").includes("נייר אפייה"), "labelled");
+    pick.click();
+    await wait();
+    check($(card, "input").value === "נייר אפייה", "the name is in the field");
+    check(sentOf(hass, "adifli/search")[0].text === "נייר אפייה", "and searched");
+    check($(card, ".results .for").textContent.includes("נייר אפייה"), "says what for");
+    check(!$(card, ".results .typed"), "no as-typed row: the item is typed already");
+    check($(row(card, "c"), ".pick.on"), "the row is marked");
+    $$(card, ".results button.result")[0].click();
+    await wait();
+    const add = sentOf(hass, "adifli/add")[0];
+    check(add.product_id === "p1" && add.replaces === "c", "the product takes its place");
+    check(!$$(card, ".results .result").length, "closed");
+    check(!$(row(card, "c"), ".pick.on"), "no longer marked");
+    await search(card, "קוטג");
+    $$(card, ".results button.result")[0].click();
+    await wait();
+    check(!("replaces" in sentOf(hass, "adifli/add")[1]), "the next add is a plain add");
+  },
+
   async "two letters are not searched but can be added as typed"() {
     const hass = fakeHass();
     const card = await mount(hass);

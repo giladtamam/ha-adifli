@@ -602,8 +602,6 @@ The owner is told this plainly.
 
 ### Not in v0.5
 
-- "Pick product" for a free-text row in the card: it stays in Configure
-  (v0.3). It would be a fourth kind of action on the card; ask after use.
 - Prices in search results, and the cheaper branch per row: the first needs
   a price route for products that are not on a list.
 - A picture field on the server's price read, which would replace the
@@ -692,6 +690,30 @@ Differences from the plan above, after the review of the built work (8/10):
   old list and starts clean.
 - The ticked checkbox is `aria-disabled`, not `disabled`, so the keyboard's
   focus stays on it.
+
+Added the same day, after the owner saw the card on the real list ("not
+images for all products", "should have autocomplete on search?"):
+
+- **Products while typing.** Half a second after the typing stops (3 letters
+  or more) the card searches by itself, through the same `adifli/search`, so
+  with the same My Branch rule as Enter. The products already shown stay,
+  dimmed, until the new ones arrive; a search by typing that fails says
+  nothing; Enter on words already searched does not search again. One catalog
+  search takes 2 to 4 seconds on the server, so the products follow the
+  typing by that much. Words that find nothing may reach the server's paid
+  fallback, as with Enter: bounded by its caps per account and by the 20
+  searches a minute. (`GET /v1/catalog/suggestions`, the phone app's
+  type-ahead, has no fallback, but a Home Assistant session may not call it
+  and it cannot be limited to My Branch.)
+- **Pick product, in the card.** Four of the five items on the owner's list
+  were free text, so most rows had no picture and no price. A free-text row's
+  picture box is a button: it opens the search with the item's name, and a
+  tap on a product sends `adifli/add` with `replaces: <item id>`, which goes
+  through `coordinator.replace_item` with the rule Configure uses
+  (`matched_item`: amount, notes and place kept; only an item still to buy).
+  While picking, the results say what for and offer no "as typed" row.
+- A product the catalog has no picture for shows the basket; that is the
+  catalog's data, not the card.
 
 ## v1.0: ready for the HACS list
 

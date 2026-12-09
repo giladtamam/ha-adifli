@@ -978,3 +978,54 @@ async def test_a_poll_just_after_an_add_does_not_take_the_new_picture(
         # Still not on the list a while later: it goes.
         await tick(hass, freezer)
         assert pictures.of(COTTAGE) is None
+
+
+async def test_a_product_picked_for_a_free_text_item_takes_its_place(
+    hass: HomeAssistant, api, entry, hass_ws_client
+) -> None:
+    free = {
+        **items()[2],
+        "id": NEW_ITEM,
+        "householdProductName": "קוטג",
+        "quantity": 3,
+        "notes": "של תנובה",
+        "done": False,
+    }
+    adifli_has(api, [items()[0], free, items()[1]])
+    await setup(hass, entry)
+    client = await hass_ws_client(hass)
+    await searched(client, api, suggestion(COTTAGE, "קוטג' 5%", imageUrl=PICTURE))
+    created = "c3000000-0000-4000-8000-00000000000a"
+    api.post(ITEMS_URL, json={**free, "id": created, "exactProductId": COTTAGE})
+    api.delete(f"{ITEMS_URL}/{NEW_ITEM}", status=204)
+    api.put(f"{ITEMS_URL}/order", json=fixture("list"))
+
+    answer = await ask(client, "adifli/add", product_id=COTTAGE, replaces=NEW_ITEM)
+
+    assert answer["success"]
+    assert writes(api) == [
+        (
+            "POST",
+            ITEMS_URL,
+            {"exactProductId": COTTAGE, "quantity": 3, "notes": "של תנובה"},
+        ),
+        ("DELETE", f"{ITEMS_URL}/{NEW_ITEM}", None),
+        ("PUT", f"{ITEMS_URL}/order", {"itemIds": [MILK, created, TOMATOES]}),
+    ]
+    assert entry.runtime_data.images.of(COTTAGE) == PICTURE
+
+
+async def test_a_pick_for_an_item_bought_or_gone_meanwhile_changes_nothing(
+    hass: HomeAssistant, api, entry, hass_ws_client
+) -> None:
+    await setup(hass, entry)
+    client = await hass_ws_client(hass)
+    await searched(client, api, suggestion(COTTAGE, "קוטג' 5%", imageUrl=PICTURE))
+
+    # The candles are ticked; the other id is on no list.
+    for item_id in (CANDLES, NEW_ITEM):
+        answer = await ask(client, "adifli/add", product_id=COTTAGE, replaces=item_id)
+        assert answer["error"]["translation_key"] == "item_gone"
+
+    assert not writes(api)
+    assert entry.runtime_data.images.of(COTTAGE) is None

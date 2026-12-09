@@ -25,7 +25,7 @@ from homeassistant.helpers import entity_registry as er
 
 from .api import AdifliError, AuthExpired
 from .const import CONF_HOUSEHOLD_ID, CONF_LIST_ID, CONF_LISTS, DOMAIN
-from .coordinator import AdifliCoordinator, ListState, failure
+from .coordinator import AdifliCoordinator, ListState, failure, matched_item
 from .images import picture
 
 CARD_URL = f"/{DOMAIN}/adifli-list-card.js"
@@ -245,6 +245,8 @@ async def search(
         vol.Required("type"): "adifli/add",
         vol.Required("entity_id"): cv.entity_id,
         vol.Required("product_id"): str,
+        # The free-text item this product is picked for: it takes its place.
+        vol.Optional("replaces"): str,
     }
 )
 @websocket_api.async_response
@@ -261,6 +263,22 @@ async def add(
     if product is None:
         raise HomeAssistantError(translation_domain=DOMAIN, translation_key="refused")
     client = coordinator.client
+
+    async def replace() -> None:
+        async def matched(old: dict[str, Any]) -> dict[str, Any]:
+            return matched_item(product, old)
+
+        # As Configure does it: amount, notes and place kept, and only an
+        # item still to buy.
+        await coordinator.replace_item(
+            household_id,
+            list_id,
+            msg["replaces"],
+            matched,
+            name=product["nameHe"],
+            only_open=True,
+        )
+        await coordinator.images.keep(product["id"], picture(product))
 
     async def change() -> None:
         # The list as it is now: the product may be on it since the search.
@@ -292,7 +310,7 @@ async def add(
         coordinator.name_item(list_id, created["id"], product["nameHe"])
         await coordinator.images.keep(product["id"], picture(product))
 
-    await coordinator.write(change)
+    await coordinator.write(replace if "replaces" in msg else change)
     connection.send_result(msg["id"])
 
 

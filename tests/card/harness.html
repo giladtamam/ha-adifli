@@ -32,7 +32,8 @@
       const GLYPHS = { "mdi:plus": "+", "mdi:minus": "−", "mdi:trash-can-outline": "🗑",
         "mdi:check": "✓", "mdi:circle-outline": "○", "mdi:check-circle": "●",
         "mdi:magnify": "⌕", "mdi:close": "✕", "mdi:chevron-down": "▾",
-        "mdi:chevron-up": "▴", "mdi:basket-outline": "🧺", "mdi:pencil-outline": "✎" };
+        "mdi:chevron-up": "▴", "mdi:basket-outline": "🧺", "mdi:pencil-outline": "✎",
+        "mdi:image-search-outline": "⌕" };
       customElements.define("ha-icon", class extends HTMLElement {
         connectedCallback() { this.textContent = GLYPHS[this.getAttribute("icon")] || "?"; }
       });

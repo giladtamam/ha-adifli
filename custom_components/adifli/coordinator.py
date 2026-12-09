@@ -45,6 +45,22 @@ FOUND_KEPT = 200
 MINUTE = timedelta(minutes=1)
 
 
+def matched_item(product: dict[str, Any], old: dict[str, Any]) -> dict[str, Any]:
+    """The item that takes a free-text item's place once its product is picked."""
+    return {
+        "exactProductId": product["id"],
+        # A product by weight has a weight, any other a quantity.
+        **(
+            {"estimatedWeightKg": old["estimatedWeightKg"] or "1"}
+            if product["pricingUnit"] == "kg"
+            else {"quantity": old["quantity"]}
+            if old["quantity"]
+            else {}
+        ),
+        **({"notes": old["notes"]} if old["notes"] else {}),
+    }
+
+
 def failure(error: AdifliError) -> HomeAssistantError:
     """The error to show for a write or a search Adifli did not do."""
     key = (
