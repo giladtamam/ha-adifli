@@ -607,9 +607,15 @@
       }).then(
         () => {
           this._adding = null;
-          // A search started meanwhile stays.
-          if (serial === this._serial) this._close();
-          else this._drawResults();
+          // A search started meanwhile stays, as a plain search: the pick
+          // is done.
+          if (serial === this._serial) {
+            this._close();
+          } else {
+            this._picking = null;
+            this._drawResults();
+            this._drawRows();
+          }
         },
         (error) => {
           this._adding = null;
