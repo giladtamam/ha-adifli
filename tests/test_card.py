@@ -1290,3 +1290,9 @@ async def test_only_the_last_300_picks_are_kept_and_they_leave_with_the_entry(
     await hass.config_entries.async_remove(entry.entry_id)
     await hass.async_block_till_done()
     assert key not in hass_storage
+
+
+def test_the_card_is_one_file_of_a_readable_length() -> None:
+    # Above this, move work into Python or split it into modules
+    # (docs/plan.md, v0.6.0); do not raise the number.
+    assert len(CARD_FILE.read_text("utf-8").splitlines()) < 1600

@@ -684,8 +684,92 @@ const TESTS = {
     check($(card, "ha-card").dir === "rtl", "rtl");
     check($(card, "input").placeholder === "הוספת מוצר", "placeholder");
     check($(card, ".total").getAttribute("dir") === "ltr", "money stays left to right");
-    const english = await mount(fakeHass("de"));
-    check($(english, "ha-card").dir === "ltr", "other languages read English");
+    const german = await mount(fakeHass("de"));
+    check($(german, "input").placeholder === "Add a product", "other languages read English");
+  },
+
+  async "the direction follows the setting, and on auto the list's name"() {
+    const named = (name) => ({ ...copy(VIEW), name });
+    // An English Home Assistant with a Hebrew list: right to left.
+    check($(await mount(fakeHass("en")), "ha-card").dir === "rtl", "auto, Hebrew name");
+    check($(await mount(fakeHass("en"), named("Weekly")), "ha-card").dir === "ltr", "auto, English name");
+    check($(await mount(fakeHass("en"), named("2 קניות")), "ha-card").dir === "rtl", "first letter, not first character");
+    check($(await mount(fakeHass("he"), named("Weekly")), "ha-card").dir === "rtl", "a Hebrew Home Assistant");
+    const card = await mount(fakeHass("en"));
+    card.setConfig({ entity: ENTITY, direction: "ltr" });
+    check($(card, "ha-card").dir === "ltr", "set to left to right");
+    card.setConfig({ entity: ENTITY, direction: "rtl" });
+    check($(card, "ha-card").dir === "rtl", "set to right to left");
+    check(card.hass.subscriptions.length === 1, "a setting does not subscribe again");
+    const form = customElements.get("adifli-list-card").getConfigForm();
+    check(form.schema[1].name === "direction", "in the editor");
+    check(form.computeLabel(form.schema[1]) === "Text direction", "with a label");
+  },
+
+  async "a row says where it is cheaper, or where it is sold at all"() {
+    const view = copy(VIEW);
+    view.items[0].cheaper = { chain: "רמי לוי", difference: "1.20", price: "11.80" };
+    view.items[1].cheaper = { chain: "ויקטורי", difference: null, price: "9.90" };
+    const card = await mount(fakeHass("en"), view);
+    const first = $(row(card, "a"), ".elsewhere").textContent;
+    check(first.includes("₪1.20") && first.includes("less at רמי לוי"), first);
+    const second = $(row(card, "b"), ".elsewhere").textContent;
+    check(second.includes("₪9.90") && second.includes("at ויקטורי") && !second.includes("less"), second);
+    check(!$(row(card, "c"), ".elsewhere"), "none where there is nothing to say");
+  },
+
+  async "the chip opens the branches, a new view redraws them in place, Escape closes"() {
+    const view = copy(VIEW);
+    view.branches = [
+      { chain: "אושר עד", branch: "סגולה", total: "24.85", priced: 2, of: 2, mine: true },
+      { chain: "רמי לוי", branch: "בני ברק", total: "21.65", priced: 2, of: 2, mine: false },
+      { chain: "ויקטורי", branch: "גבעתיים", total: "9.00", priced: 1, of: 2, mine: false },
+    ];
+    const hass = fakeHass("en");
+    const card = await mount(hass, view);
+    const dialog = $(card, "dialog");
+    check(!dialog.open, "closed at first");
+    $(card, ".chips button.chip").click();
+    check(dialog.open && dialog.matches(":modal"), "a modal dialog, in the top layer");
+    const rows = () => $$(dialog, ".row").map((r) => r.textContent);
+    check(rows().length === 3, "three branches");
+    check(rows()[0].includes("My branch") && rows()[0].includes("₪24.85"), rows()[0]);
+    check(rows()[2].includes("1 of 2 items"), "what a branch lacks");
+    check(!rows()[1].includes("of 2 items"), "nothing said of a full basket");
+    const next = copy(view);
+    next.branches[1].total = "20.00";
+    hass.subscriptions[0].callback({ view: next });
+    check($(card, "dialog") === dialog && dialog.open, "the same dialog, still open");
+    check(rows()[1].includes("₪20.00"), "with the new total");
+    dialog.dispatchEvent(new Event("cancel", { cancelable: true }));
+    dialog.close(); // what Escape does after `cancel`
+    check(!dialog.open, "closed");
+    $(card, ".chips button.chip").click();
+    document.getElementById("stage").replaceChildren();
+    check(!dialog.open, "a card taken off the page closes it");
+  },
+
+  async "with one branch the chip is not a button"() {
+    const view = copy(VIEW);
+    view.branches = [{ chain: "אושר עד", branch: "סגולה", total: "24.85", priced: 2, of: 2, mine: true }];
+    const card = await mount(fakeHass("en"), view);
+    check(!$(card, ".chips button") && $(card, ".chips .chip.good"), "plain chip");
+  },
+
+  async "a remembered product is one tap, in the item's place"() {
+    const view = copy(VIEW);
+    view.items[2].remembered = { id: "p9", name: "נייר אפייה סנו 20 מטר" };
+    const hass = fakeHass("en");
+    const card = await mount(hass, view);
+    const chip = $(row(card, "c"), ".chip.use");
+    check(chip.textContent === "נייר אפייה סנו 20 מטר", "names the product");
+    chip.click();
+    chip.click();
+    await wait();
+    const adds = sentOf(hass, "adifli/add");
+    check(adds.length === 1, "once");
+    check(adds[0].product_id === "p9" && adds[0].replaces === "c", "the product, for that item");
+    check(!$(row(card, "a"), ".chip.use"), "no chip where nothing is remembered");
   },
 
   async "a list gone from Adifli, and an empty one, say so without a search field"() {
@@ -716,9 +800,20 @@ async function shot(spec) {
   document.getElementById("result").remove();
   const hass = fakeHass(language);
   hass.answers["adifli/search"] = () => ({ products: copy(PRODUCTS) });
-  const card = await mount(hass);
+  const view = copy(VIEW);
+  view.items[0].cheaper = { chain: "רמי לוי", difference: "1.20", price: "11.80" };
+  view.items[1].cheaper = { chain: "ויקטורי", difference: null, price: "9.90" };
+  view.items[2].remembered = { id: "p9", name: "נייר אפייה סנו 20 מטר" };
+  view.branches = [
+    { chain: "אושר עד", branch: "פתח תקווה — סגולה", total: "124.50", priced: 3, of: 3, mine: true },
+    { chain: "רמי לוי", branch: "בני ברק", total: "121.30", priced: 3, of: 3, mine: false },
+    { chain: "שופרסל", branch: "דיל גבעתיים", total: "131.10", priced: 3, of: 3, mine: false },
+    { chain: "ויקטורי", branch: "גבעתיים", total: "89.00", priced: 2, of: 3, mine: false },
+  ];
+  const card = await mount(hass, view);
   $(card, ".fold .open").click();
   if (results === "1") await search(card, "קוטג");
+  if (results === "2") $(card, ".chips button.chip").click();
 }
 
 async function run() {
