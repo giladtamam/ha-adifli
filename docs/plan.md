@@ -718,193 +718,275 @@ images for all products", "should have autocomplete on search?"):
 
 ## v0.6 and v0.7: the next level
 
-The owner's ask (9 Dec 2026, "do all"): everything on the list below. It is
-three steps, because two thirds of it needs nothing from the server, and the
-rest needs a server ticket that only the owner deploys.
+The owner's ask (9 Dec 2026, "do all"): everything on the list below. Plan
+rev 2, after a 6/10 review. It is five steps: three need nothing from the
+server, one is a server ticket that only the owner deploys, and the last
+uses it.
 
 | Step | Where | What |
 | --- | --- | --- |
-| v0.6 | this repo | Cheaper elsewhere and branch comparison, regulars, remembered picks, shopping mode with aisles, card settings |
+| v0.6.0 | this repo | Cheaper elsewhere, Branches, remembered picks, text direction |
+| v0.6.1 | this repo | Shopping mode with aisles, after a spike on the Pi |
+| v0.6.2 | this repo | Regulars |
 | Ticket 311 | the Adifli repo | Four routes opened to a Home Assistant session, two of them widened |
-| v0.7 | this repo | Prices in search, fast suggestions, pictures from the server, price alert from a row; each only when the server allows it |
+| v0.7 | this repo | Prices in search, suggestions for typing, pictures from the server, aisles by product type, a price alert from a row; each only when the server allows it |
 
-v0.6 ships first and never waits for the ticket. v0.7 works against a server
-without the ticket exactly as v0.6 does.
+No step waits for the ticket. v0.7 against a server without the ticket
+behaves as v0.6 does.
 
-### v0.6: what the user sees
+### v0.6.0: what the user sees
 
 1. **Cheaper elsewhere.** A row whose product is cheaper at a nearby branch
-   shows it under the price: "₪1.20 less at רמי לוי". The chip at the top
-   ("₪3.20 less at רמי לוי") becomes a button: it opens **Branches**, the
-   basket at every nearby branch, cheapest first, with what is missing there
-   ("3 of 4 items"). Nothing to do there but read and close.
-2. **Regulars.** Under the search field, when it is empty: up to 8 chips of
-   the products ticked most often that are not on the list now. A tap adds
-   one. No chips until something was ticked.
-3. **Remembered picks.** After a product was picked for the words "חלב", a
-   new free-text item "חלב" shows a chip with that product's name. A tap puts
-   the product in its place: no search.
-4. **Shopping mode.** A cart button at the top opens the list full screen
-   for the store: the items in aisle order under aisle headings, each row
-   one big tick target with picture, name, amount and price, bought items
-   gone from view, a count "3 of 9" and the total at the top. The screen
-   stays awake while it is open. Closing returns to the card.
-5. **Settings** in the card's editor, all optional: compact rows, hide the
-   bought section, hide the regulars, and text direction (auto, by the
-   list's name, when Home Assistant itself is in English; this is the
-   owner's own case: English Home Assistant, Hebrew list).
+   shows it under the price: "₪1.20 less at רמי לוי". A product My Branch
+   does not sell shows where it is and for how much: "₪24.90 at רמי לוי".
+2. **Branches.** The chip at the top ("₪3.20 less at רמי לוי") becomes a
+   button. It opens the basket at the nearby branches, in the order Adifli
+   gives them, each with its total and how much of the list it has ("3 of 4
+   items"), My Branch marked. Read and close; nothing else.
+3. **Remembered picks.** After a product was picked for the words "חלב"
+   (in the card or in Configure), a new free-text item "חלב" shows a chip
+   with that product's name. A tap puts the product in its place.
+4. **Text direction.** One setting in the card's editor: auto, left to
+   right, right to left. Auto is right to left when Home Assistant's
+   language is, or when the first letter of the list's name is Hebrew or
+   Arabic (the owner's case: English Home Assistant, Hebrew list).
 
-### v0.6: how
+### v0.6.0: how
 
-- **The view grows**, nothing else changes on the wire: each item gets
-  `cheaper: {chain, difference} | null` (from the price read's
-  `cheaperNearby`, unticked items only) and `remembered: {id, name, image} |
-  null`; the view gets `branches: [{chain, branch, total, priced, of,
-  mine}]` (from `branches`, sorted by total, complete baskets before partial
-  ones) and `regulars: [{id, name, image, by_weight}]`.
-- **Habits** (`habits.py`), a third store file `adifli.<entry id>.habits`,
-  removed with the entry:
-  - `bought`: per exact product id `{count, name, at}`. A product counts
-    once each time one of its items goes from unticked to ticked between
-    two polls (not on the first poll after a start, and not for an item
-    first seen ticked). At most 300 products; the least recently bought
-    leave first. Regulars are the 8 highest counts (ties: latest) not on
-    the list unticked, each needing a count of 2 or more.
-  - `picks`: per normalized words (`strip().casefold()`) the product last
-    picked for them `{id, name, image, unit, at}`, written by `adifli/add`
-    with `replaces`. At most 300.
-  - Names and pictures of regulars come from this store, so no search is
-    needed to draw a chip.
-- **Two additions to `adifli/add`**: `product_id` may be a regular or a
-  remembered pick, not only a search result. The command looks in
-  `coordinator.found`, then in the habits store; the rest is the same code.
-- **Aisles** live in the card: `AISLES`, a JS port of the phone app's table
+- **The view grows**; nothing else changes on the wire.
+  - Each unticked item: `cheaper: {chain, difference | null, price} | null`
+    from the price read's `cheaperNearby` (`difference` is null when My
+    Branch has no price for it; `price` is the total there), and
+    `remembered: {id, name} | null`.
+  - The view: `branches`, at most 8 in the server's own order with My
+    Branch always among them: `{chain, branch, total, complete, priced,
+    of, mine}`. The server's `basket.cheapest` stays the only source of the
+    chip's words, so the list and the chip cannot disagree.
+- **Habits** (`habits.py`), a third store file `adifli.<entry id>.habits`
+  with a version number, removed with the entry. In v0.6.0 it holds only
+  `picks`: per plain words (lower case, final letters folded, as `_plain`
+  in the phone app's `aisles.dart`) the product last picked for them, kept
+  in the shape a search gives it (`id, nameHe, brand, size, imageUrl,
+  pricingUnit`) plus `at`. At most 300; the oldest leave first. Written by
+  `coordinator.remember_pick(words, product)`, which both pick paths call:
+  `adifli/add` with `replaces`, and Configure's product step.
+- `remembered` is offered for an unticked free-text item whose plain name
+  has a pick and whose product is not on the list unticked.
+- `adifli/add` finds its product in `coordinator.found`, then in the habits
+  store; the rest is the same code. A remembered product My Branch no
+  longer sells is added and shows as not priced, like any other.
+- **Branches** is a native `<dialog>` in the card's shadow root, opened
+  with `showModal()`: the browser's top layer, so no ancestor of the card
+  can clip it or sit above it, and Escape and the focus trap come with it.
+- `getConfigForm` gains `direction` (`auto`, `ltr`, `rtl`).
+- The card stays one file with no build while it is under 1,600 lines; a
+  test fails above that, and the answer then is ES modules served from the
+  same folder, not a longer file. The JS first line and the manifest move
+  to 0.6.0 together.
+
+### v0.6.1: shopping mode
+
+**Sees:** a cart button at the top opens the list full screen for the
+store: the items to buy under aisle headings in walking order, each row one
+big tick target with picture, name, amount and price, bought items gone
+from view, "3 of 9" and the total at the top. Closing returns to the card.
+
+**How:**
+
+- **Spike first, on the Pi:** a native `<dialog>` with `showModal()`
+  from inside a card, sized to the screen, in a sections view, a masonry
+  view and a panel view, in desktop Chrome and at phone width. If the top
+  layer holds there, shopping mode is that dialog. If it does not, the
+  step stops and the owner hears what was seen; no `position: fixed`
+  layer, and no `history.pushState` (a card taken off the page with the
+  layer open would leave a dead entry in Home Assistant's router). Escape
+  and the close button close it. The Android companion app is the owner's
+  check, on his phone, before the release note says it works there.
+- **Aisles in Python** (`aisles.py`): a port of the phone app's table
   (`apps/customer-mobile/lib/shopping_mode/aisles.dart` in the Adifli repo:
-  11 aisles in walking order, name fragments, first match wins, `=word` and
-  fragments with a space as there). The port is by the name only (the card
-  has no `conceptHe`; ticket 311 adds it). The file's header names the Dart
-  source and its commit; a script in `tests/card/` checks the port against
-  the Dart file when the Adifli repo is checked out next to this one, and
-  is skipped in CI.
-- **Shopping mode** is a full-screen layer inside the card's own shadow
-  root (`position: fixed`, its own scroll), not a second card and not a
-  Home Assistant dialog. Ticks go through the same `todo.update_item`. The
-  wake lock is `navigator.wakeLock.request("screen")`, asked for on open and
-  again on `visibilitychange`, released on close; where the browser has
-  none, or refuses (plain http that is not localhost), nothing is said. Escape and the
-  browser's back button close it (`history.pushState` on open, `popstate`
-  closes).
-- **Branches** is the same kind of layer, smaller.
-- **Settings**: `getConfigForm` gains four fields (`compact`, `hide_bought`,
-  `hide_regulars`, `direction`: `auto` / `ltr` / `rtl`). `auto` is right to
-  left when Home Assistant's language is, or when the list's name starts
-  with a Hebrew or Arabic letter.
-- The JS file stays one file with no build. Its first line and the
-  manifest move to 0.6.0 together.
+  11 aisles in walking order, name fragments, first match wins, `=word`
+  and fragments with a space as there, the same `_plain`). The view's items
+  carry `aisle` (a key); the view carries `aisles`, the keys in walking
+  order. The card has English and Hebrew labels for the 11 keys. pytest
+  runs the cases of the Dart test file, copied; the file's header names
+  the Dart source and its commit. By the name only in this step.
+- Ticks go through the same `todo.update_item`.
+- The screen is kept awake with `navigator.wakeLock` where the browser
+  gives one (https, or localhost); asked on open and on `visibilitychange`,
+  released on close, and a refusal is silent. The card promises nothing
+  about it; the README says it needs https.
+
+### v0.6.2: regulars
+
+**Sees:** under the search field, while it is empty: up to 8 chips of what
+is ticked most often and is not on the list now. A tap adds it.
+
+**How:**
+
+- The habits store gains `bought`: per key, `{count, day, at, product |
+  name}`. The key is the exact product id, or `text:<plain words>` for a
+  free-text item (four of the owner's five items were free text). A
+  catalog product is kept in search shape (its name from the price read,
+  never the id standing in for one; its picture from the pictures store at
+  that moment; its unit from the item), so a chip can be drawn and added
+  with no search, and its picture does not depend on the pictures store,
+  which forgets products off the lists.
+- **Counting.** A key counts when one of its items is unticked in one
+  successful poll and ticked in the next, at most once per key per day
+  (a mis-tap ticked again, or the same product on two lists, is one). The
+  first successful poll after a start, a reload, a failed poll, or a list
+  back from 404 is only a baseline. An item first seen ticked does not
+  count. At most 300 keys; the least recently bought leave first.
+- **Regulars** are the 8 highest counts (ties: latest) not on the list
+  unticked. A count of 1 is enough: the chips fill as the list is used.
+- A product chip sends `adifli/add`; a free-text chip calls `todo.add_item`
+  with the name as it was last written.
+- README: what was bought is counted in a file on the Home Assistant disk
+  and goes nowhere else.
 
 ### Ticket 311 (Adifli repo): what a Home Assistant session may also call
 
 Written as `.scratch/israel-grocery-shopper/issues/311-home-assistant-card.md`
-there, on branch `feat/311-home-assistant-card`, tests first, `pnpm
-verify:mr` green, a merge request for the owner. Merging deploys
+there, on branch `feat/311-home-assistant-card`. By its AGENTS.md: tests
+first and red, query and response schemas in `packages/contracts`, `pnpm
+verify:mr` green with `TEST_DATABASE_URL`, commits `scope: imperative
+(311)`, a merge request that records the verified commit and the commands,
+and a read-only check against production after the deploy. Merging deploys
 production, so only the owner merges.
 
 | Route | Change | For |
 | --- | --- | --- |
-| `POST /v1/lists/prices` | Allowed, as it is | Prices of up to 10 searched products at My Branch |
-| `GET /v1/catalog/suggestions` | Allowed; optional `branchId`, as resolve takes it | Type-ahead with no paid fallback |
+| `POST /v1/lists/prices` | Allowed, as it is | Prices of the products a search found, at My Branch |
+| `GET /v1/catalog/suggestions` | Allowed; optional `branchId`, as resolve takes it | Typing with no paid fallback behind half a word |
 | `GET /v1/households/:householdId/lists/:listId/catalog-products` | Allowed; `?pictures=1` adds `imageUrl` to each product | Pictures without barcode searches, and `conceptHe` for aisles |
-| `POST`, `PATCH`, `DELETE /v1/customer/price-alerts[/:alertId]` | Allowed | An alert from a row |
+| `POST /v1/customer/price-alerts`, `DELETE /v1/customer/price-alerts/:alertId` | Allowed | An alert from a row |
 
 - No response a released phone app parses changes shape: the Flutter
   parsers check exact key sets (`list_pricing_gateway.dart`,
-  `household_list_gateway.dart`), which is why the picture is behind
-  `?pictures=1` and not on the price read.
+  `household_list_gateway.dart:502`). The picture is behind `?pictures=1`,
+  and a contract test pins the shape without it.
+- `POST /v1/lists/prices` prices only; it reads no household data.
+- **What this widens, said plainly in the ticket:** a leaked Home
+  Assistant token can then also create price alerts up to the plan's cap
+  (5 on the free plan) and delete alerts, including ones set on the phone.
+  It cannot read or change the account, its locations, or its orders.
+  `PATCH` (which also takes `area` and `paused`), `PUT …/visit` and
+  `PUT …/active` stay closed: Home Assistant sets and removes, nothing
+  more.
 - `GET /v1/households/:householdId/branch` stays closed: the price read
   already names My Branch.
-- `PUT /v1/customer/price-alerts/visit` and `/active` stay closed.
-- The allowlist test (`home-assistant-link.test.ts`) lists the routes and
-  calls each; the refused set keeps `visit`.
+- Measured in the ticket, not promised here: how long suggestions with a
+  `branchId` take next to resolve (with a branch the route reads the
+  branch's catalog and gives no brand or size).
 
 ### v0.7: what the user sees, when the server has ticket 311
 
-- **Prices in search.** Each product found shows its price at My Branch,
-  and a promotion as a chip. Products My Branch does not sell say so
-  instead of a price.
-- **Faster typing.** The products that follow the typing come from the
-  suggestions route (no paid fallback behind half a word); Enter still uses
-  the full search, which also understands loose words.
+- **Prices in search.** Each product found shows its price at My Branch
+  and a promotion as a chip; one My Branch does not sell says so.
+- **Typing** asks the suggestions route, so half a word never reaches the
+  paid fallback. Enter still uses the full search, which understands loose
+  words.
 - **Pictures for every product at once**, not one barcode search at a time.
 - **Aisles by product type**, not only by name.
-- **Price alert.** A bell on a product row: "Tell me under ₪[  ]", prefilled
-  with the price now less 10%. Set, the bell is filled and shows the
-  target; a tap changes or removes it. The alert is for the area around
-  Home Assistant's home location. The existing event and blueprint (v0.4)
-  do the telling.
+- **Price alert.** A bell on a product row. One tap sets an alert at
+  Adifli's own one-tap target (a little under the lowest price around);
+  the bell fills and shows the target. A tap on a filled bell removes the
+  alert. The existing event and blueprint (v0.4) do the telling.
 
 ### v0.7: how
 
-- **Finding out what the server allows.** Each new call is tried when first
-  needed; a 403 `home_assistant_forbidden` marks that feature as closed
-  for 24 hours and the integration does what v0.6 does (no prices in
-  search, resolve for typing, barcode searches, no bell). Any other failure
-  is an ordinary failure. Nothing is asked of the user.
-- `adifli/search` gains `typing: true` from the card for searches by
-  typing: suggestions with `branchId`, else resolve. After either, one
-  `POST /v1/lists/prices` with My Branch and the products found (each as
-  quantity 1, or 1 kg); its failure leaves the results without prices.
-  Products gain `price`, `promotion`, `sold` (false when My Branch does not
-  list it).
-- Pictures: one `catalog-products?pictures=1` read per list on the prices'
-  clock (15 minutes, and at once when the list's products change); the
-  barcode round runs only while that route is closed.
-- Alerts: `adifli/alert` `{item_id, target | null}`: create with
+- **Errors first.** `api._request` reads the body of a 403 and raises
+  `Forbidden(code)`; today every 4xx is one bare error. Only
+  `Forbidden("home_assistant_forbidden")` means "this server does not
+  allow it"; `customer_role_required` and any other 403 are ordinary
+  refusals.
+- **What the server allows** is remembered per feature (prices,
+  suggestions, pictures, alerts), in memory: closed for 24 hours after
+  that one 403, asked again after a reload of the entry. 429 and 5xx never
+  close a feature. A closed feature behaves as v0.6: no prices in search,
+  resolve for typing, barcode searches, no bell.
+- **Typing:** `adifli/search` gains `typing: true`. It calls suggestions
+  with `branchId` directly (not through `coordinator.search`, whose retry
+  without a branch would swallow the 403); closed, it is resolve as today.
+- **Prices of results** are a second, separate command, `adifli/priced`
+  `{product_ids}`: the card asks once for a set of results that has stayed
+  on screen for a second, so words still being typed are not priced. One
+  `POST /v1/lists/prices` with My Branch, the smallest radius the contract
+  takes, and each product as quantity 1 or 1 kg. Answers `{id: {price,
+  promotion, sold}}`. At most 60 in 15 minutes per entry (the server gives
+  an account 120, shared with the phone); a 429 from the server stops it
+  for 15 minutes. Without My Branch, or closed, results simply have no
+  prices.
+- **Pictures:** one `catalog-products?pictures=1` read per list on the
+  prices' clock (15 minutes, and at once when the list's products change).
+  The barcode round runs only while that route is closed. `conceptHe` goes
+  to `aisles.py` ahead of the name.
+- **Alerts:** `adifli/alert` `{item_id, on}`. On: create with
   `{exactProductId, productName, area: {source: "device", latitude,
-  longitude}, targetPriceAgorot}` from `hass.config`, patch the target, or
-  delete; `price_alert_limit_reached` and `price_alert_exists` get their
-  own messages. The view marks rows with `alert: {id, target} | null` from
-  the alerts already read. README says the home location is sent to Adifli
-  for this, and only when an alert is set.
+  longitude}, inAppOnly: true}`: no target, so the server's one-tap
+  default applies, and `inAppOnly` so the phone does not also push what
+  the Home Assistant event tells. Off: delete. The coordinates are Home
+  Assistant's home location, the centre of the area the alert watches;
+  with none set the command is refused with its own message, and so are
+  `price_alert_limit_reached`, `price_alert_exists` and
+  `price_alert_target_required` (no price around to go under). After a
+  write the alerts are read again at once, not on their 15-minute clock.
+  The view marks rows `alert: {id, target} | null`. README: the home
+  location goes to Adifli when an alert is set, and only then.
 
 ### Not in these steps
 
-- Reordering by drag, notes, creating lists, choosing My Branch.
+- Compact rows and hiding sections: settings nobody asked for.
+- Back-button closing of shopping mode, unless the spike shows a safe way.
+- Reordering by drag, notes, creating lists, choosing My Branch, changing
+  an alert's target (remove it and set it in the app).
 - A second card. A build step.
-- Aisle order per branch (the phone app has none either).
 
 ### Tests
 
-- v0.6 backend: the view's new fields from the fixtures; habits: a tick
-  between polls counts once, a start does not count, an item first seen
-  ticked does not, untick and tick again counts again, the 300 caps, the
-  regulars' order and the count of 2, a regular on the list is not offered,
-  picks remembered by normalized words and offered only for free-text
-  unticked items whose product is not on the list; `adifli/add` by a
-  regular and by a remembered pick; the store survives a restart and leaves
-  with the entry.
-- v0.6 card (harness): the cheaper line; Branches opens, lists, closes with
-  Escape and back; chips add and disappear while results are open; the
-  remembered chip sends `replaces`; shopping mode groups by aisle in walking
-  order with "other" last, ticks call the service, bought rows leave, the
-  wake lock is asked for and released (a fake `navigator.wakeLock`), and a
-  refusal is silent; each setting; `auto` direction; the aisle table's own
-  cases copied from the Dart tests.
-- Ticket 311: per AGENTS.md there, red first; allowlist array and calls;
-  suggestions with and without `branchId`, unknown branch 400;
+- v0.6.0 backend: the view's `cheaper` (with a difference; not sold at My
+  Branch; ticked item none), `branches` (server order kept, capped at 8
+  with My Branch kept, partial marked), `remembered` (by plain words with
+  final letters folded; not for a ticked item, a product row, or a product
+  already to buy); picks written by `adifli/add` with `replaces` and by
+  Configure; `adifli/add` by a remembered product; the 300 cap; the store's
+  version; it survives a restart and a save of the other two stores, and
+  leaves with the entry.
+- v0.6.0 card: the two cheaper lines; the chip opens Branches as a modal
+  dialog and Escape closes it; a card taken off the page with it open
+  closes it; the remembered chip sends `adifli/add` with `replaces`; each
+  direction setting and auto by the first strong letter; the line cap.
+- v0.6.1: the Dart aisle cases in pytest; view order and keys; in the
+  harness: groups in walking order with "other" last, a tick calls the
+  service and the row leaves, the counter, a fake `navigator.wakeLock`
+  asked and released, a refusal silent, a card taken off the page while
+  open. The spike's findings are written into this plan before the build.
+- v0.6.2: a tick between two polls counts once; twice the same day once;
+  the next day again; a start, a reload, a failed poll and a list back
+  from 404 do not count; an item first seen ticked does not; the same
+  product on two lists is one; free text by plain words; the product kept
+  whole with a real name and its picture after the pictures store forgot
+  it; caps; order and ties; not offered while on the list; chips add both
+  kinds.
+- Ticket 311: red first; the allowlist array and a call to each route by a
+  Home Assistant session; `PATCH`, `visit` and `active` still 403;
+  suggestions with and without `branchId`, an unknown branch 400;
   `catalog-products` with and without `pictures`, the shape without it
-  unchanged (the existing contract test); alerts create, patch, delete by a
-  Home Assistant session.
-- v0.7: each feature with the route open and with it answering 403 (falls
-  back, asks again after 24 hours, not before); prices joined to products;
-  a pricing failure; alerts: create, change, remove, the two 409s, no home
-  location set.
+  pinned; an alert created and deleted by a Home Assistant session.
+- v0.7: each feature open, and closed by that 403 (falls back, not asked
+  again for 24 hours, asked again after a reload); a 403 with another code,
+  a 429 and a 503 do not close it; prices joined to products, the 60 in 15
+  minutes, the server's 429; pictures from the route and the barcode round
+  staying quiet; `conceptHe` deciding an aisle; alerts: set, remove, the
+  three refusals, no home location, alerts read again after a write.
 
 ### Done when
 
 Each step: tests, card run, ruff, hassfest; an independent review of the
-built work at 9 or more; on the Pi, the new things seen working on the real
-list; a release. Ticket 311: the merge request is open and green; the
-owner merges and deploys.
+built work at 9 or more; on the Pi, the new things seen working on the
+real list (for dialogs: in a sections, a masonry and a panel view, desktop
+and phone width); a release. Ticket 311: the merge request is open and
+green; the owner merges and deploys, then the read-only live check.
 
 ## v1.0: ready for the HACS list
 
