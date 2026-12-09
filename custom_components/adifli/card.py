@@ -266,6 +266,9 @@ async def add(
 
     async def replace() -> None:
         async def matched(old: dict[str, Any]) -> dict[str, Any]:
+            if old["exactProductId"]:
+                # Only a free-text item is waiting for its product.
+                raise AdifliError(msg["replaces"])
             return matched_item(product, old)
 
         # As Configure does it: amount, notes and place kept, and only an

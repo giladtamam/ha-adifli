@@ -1029,3 +1029,55 @@ async def test_a_pick_for_an_item_bought_or_gone_meanwhile_changes_nothing(
 
     assert not writes(api)
     assert entry.runtime_data.images.of(COTTAGE) is None
+
+
+async def test_only_a_free_text_item_can_be_replaced_by_a_pick(
+    hass: HomeAssistant, api, entry, hass_ws_client
+) -> None:
+    await setup(hass, entry)
+    client = await hass_ws_client(hass)
+    await searched(client, api, suggestion(COTTAGE, "קוטג' 5%", imageUrl=PICTURE))
+
+    # The milk already has its product.
+    answer = await ask(client, "adifli/add", product_id=COTTAGE, replaces=MILK)
+
+    assert answer["error"]["translation_key"] == "refused"
+    assert not writes(api)
+
+
+async def test_a_picked_product_is_named_at_once(
+    hass: HomeAssistant, api, entry, hass_ws_client
+) -> None:
+    free = {**items()[2], "id": NEW_ITEM, "householdProductName": "קוטג", "done": False}
+    adifli_has(api, [free])
+    await setup(hass, entry)
+    client = await hass_ws_client(hass)
+    await searched(client, api, suggestion(COTTAGE, "קוטג' 5%"))
+    created = "c3000000-0000-4000-8000-00000000000a"
+    replaced = {
+        **free,
+        "id": created,
+        "exactProductId": COTTAGE,
+        "householdProductId": None,
+        "householdProductName": None,
+    }
+    api.clear_requests()
+    reads = iter([[free], [replaced], [replaced]])
+
+    async def the_list(method, url, data):
+        return AiohttpClientMockResponse(
+            method, url, json={**fixture("list"), "items": next(reads)}
+        )
+
+    api.get(LIST_URL, side_effect=the_list)
+    api.get(PRICES_URL, status=503)
+    api.post(ITEMS_URL, json=replaced)
+    api.delete(f"{ITEMS_URL}/{NEW_ITEM}", status=204)
+    api.put(f"{ITEMS_URL}/order", json=fixture("list"))
+
+    assert (await ask(client, "adifli/add", product_id=COTTAGE, replaces=NEW_ITEM))[
+        "success"
+    ]
+
+    # No price read named it: the search's name stands in.
+    assert by_id(await subscribed(client))[created]["name"] == "קוטג' 5%"

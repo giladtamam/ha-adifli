@@ -21,6 +21,7 @@
       close: "Close",
       on_list: "On the list",
       pick: "Pick a product for “{name}”",
+      more_letters: "Type at least 3 letters",
     },
     he: {
       search: "הוספת מוצר",
@@ -40,6 +41,7 @@
       close: "סגירה",
       on_list: "ברשימה",
       pick: "בחירת מוצר עבור ״{name}״",
+      more_letters: "כתבו לפחות 3 אותיות",
     },
   };
   const RTL = ["he", "ar", "fa", "ur"];
@@ -505,7 +507,10 @@
       clearTimeout(this._typing);
       const text = this._input.value.trim();
       if (!text) {
-        if (this._results !== null || this._searching) this._close();
+        // An emptied field ends the search, and a pick with it.
+        if (this._results !== null || this._searching || this._picking) {
+          this._close();
+        }
         return;
       }
       this._words = text;
@@ -528,7 +533,10 @@
         !this._short &&
         (this._searching || this._results !== null)
       ) {
-        return; // Enter on words the typing already searched.
+        // Enter on words the typing already searched: no second search,
+        // but a failure of the one on its way is now said aloud.
+        if (!quiet) this._quiet = false;
+        return;
       }
       const serial = ++this._serial;
       this._words = text;
@@ -544,6 +552,7 @@
       this._short = false;
       this._searching = true;
       this._searched = text;
+      this._quiet = quiet;
       this._drawResults();
       this._send("adifli/search", { text }).then(
         (answer) => {
@@ -556,7 +565,9 @@
           if (serial !== this._serial) return;
           this._searching = false;
           this._searched = "";
-          if (!quiet) this._say(error);
+          // Products of older words are not offered under the new ones.
+          this._results = null;
+          if (!this._quiet) this._say(error);
           this._drawResults();
         },
       );
@@ -758,7 +769,9 @@
 
     _drawResults() {
       if (!this._card) return;
-      const open = this._searching || this._results !== null;
+      // A pick stays open, with what it is for, until it is closed.
+      const open =
+        this._searching || this._results !== null || Boolean(this._picking);
       this._closer.hidden = !open;
       const box = this._resultsBox;
       if (!open) {
@@ -776,13 +789,14 @@
       }
       const picking = this._picking;
       const busy = Boolean(this._adding);
-      const rows = this._results.map((product) =>
+      const rows = (this._results || []).map((product) =>
         el(
           "button",
           {
             type: "button",
             class: `result${this._adding === product.id ? " busy" : ""}`,
-            disabled: busy || product.on_list,
+            // Not while newer words are searched: these are the old ones'.
+            disabled: busy || product.on_list || this._searching,
             "data-product": product.id,
             onclick: () => this._add(product),
           },
@@ -807,8 +821,10 @@
           ),
         ),
       );
-      if (!rows.length && !this._short && !this._searching) {
-        rows.push(el("div", { class: "result muted", text: this._t("nothing") }));
+      if (!rows.length && !this._searching && this._results !== null) {
+        // Too short to search: for a pick that is all there is to say.
+        const say = !this._short ? "nothing" : picking ? "more_letters" : null;
+        if (say) rows.push(el("div", { class: "result muted", text: this._t(say) }));
       }
       if (picking) {
         // The item keeps its words already: only a product is asked for.
