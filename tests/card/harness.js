@@ -1,6 +1,7 @@
 // Runs in the page: draws the card for a screenshot (?shot=he-dark-0-360: language, theme, results open, width), or
 // asserts its behaviour and writes PASS or FAIL into #result.
 const ENTITY = "todo.weekly";
+const OTHER = "todo.party";
 const PICTURE =
   "https://api.adifli.co.il/mobile-api/v1/catalog/product-images/07290000074153/cc49267f33884012-thumb.jpg";
 
@@ -38,7 +39,10 @@ function fakeHass(language = "en") {
   const listeners = { ready: new Set() };
   const hass = {
     language,
-    states: { [ENTITY]: { state: "3", attributes: { friendly_name: "Weekly" } } },
+    states: {
+      [ENTITY]: { state: "3", attributes: { friendly_name: "Weekly" } },
+      [OTHER]: { state: "0", attributes: { friendly_name: "Party" } },
+    },
     entities: { [ENTITY]: { platform: "adifli" }, "todo.other": { platform: "local_todo" } },
     subscriptions: [],
     sent: [],
@@ -126,6 +130,11 @@ const TESTS = {
     check(!$(row(card, "c"), ".price") && $(row(card, "c"), ".pic.none"), "free text");
     check($(card, ".fold .open").textContent.includes("Bought (1)"), "bought line");
     check(!row(card, "d"), "bought rows are folded");
+    check($(row(card, "a"), "img").getAttribute("referrerpolicy") === "no-referrer", "referrer");
+    check($(row(card, "a"), ".check").getAttribute("aria-label") === VIEW.items[0].name, "label");
+    check($(row(card, "a"), ".more").getAttribute("aria-label") === "More", "more label");
+    check($(row(card, "a"), ".less").getAttribute("aria-label") === "Less", "less label");
+    check($(row(card, "c"), ".less").getAttribute("aria-label") === "Remove", "bin label");
   },
 
   async "a tick, an untick, the bin and clear call the to-do services with the item's id"() {
@@ -232,7 +241,133 @@ const TESTS = {
     hass.connection.fire("ready");
     await wait();
     check(hass.subscriptions.length === 3, "ready subscribes again");
-    check(hass.subscriptions[1].unsubscribed, "and drops the old one");
+    // The old id belongs to the old connection: nothing is sent about it.
+    check(!hass.subscriptions[1].unsubscribed, "the old one is dropped silently");
+    hass.subscriptions[1].callback({ view: { ...copy(VIEW), name: "old" } });
+    check($(card, ".title").textContent !== "old", "and no longer listened to");
+  },
+
+  async "a card off the page stops trying and stops listening for ready"() {
+    const hass = fakeHass();
+    const card = await mount(hass);
+    hass.subscriptions[0].callback({ ended: true }); // a retry is now waiting
+    document.getElementById("stage").replaceChildren();
+    await wait(5100);
+    hass.connection.fire("ready");
+    await wait();
+    check(hass.subscriptions.length === 1, "no new subscription");
+  },
+
+  async "another list starts clean, and a waiting amount goes to the old one"() {
+    const hass = fakeHass();
+    let late;
+    hass.answers["adifli/search"] = () => new Promise((resolve) => (late = resolve));
+    const card = await mount(hass);
+    $(row(card, "a"), ".more").click();
+    await search(card, "קוטג");
+    card.setConfig({ entity: OTHER });
+    await wait();
+    const amounts = sentOf(hass, "adifli/amount");
+    check(amounts.length === 1 && amounts[0].entity_id === ENTITY, "sent to the old list");
+    check(hass.subscriptions[0].unsubscribed, "the old list is unsubscribed");
+    check(hass.subscriptions[1].message.entity_id === OTHER, "the new one subscribed");
+    check(!row(card, "a") && $(card, ".title").textContent === "Party", "nothing of the old");
+    late({ products: copy(PRODUCTS) });
+    await wait(700);
+    check(!$$(card, ".results .result").length, "the old list's search is not shown");
+    check(sentOf(hass, "adifli/amount").length === 1, "nothing more is sent");
+    check($(card, "input").value === "", "the field is empty");
+  },
+
+  async "a card with no list chosen yet does not throw"() {
+    const hass = fakeHass();
+    const card = document.createElement("adifli-list-card");
+    card.setConfig({ entity: "" });
+    card.hass = hass;
+    document.getElementById("stage").replaceChildren(card);
+    await wait();
+    check($(card, ".note").textContent === "The list is not available", "says so");
+    check(!hass.subscriptions.length, "and subscribes to nothing");
+  },
+
+  async "the bin drops an amount that was still waiting"() {
+    const hass = fakeHass();
+    const card = await mount(hass);
+    $(row(card, "a"), ".less").click(); // 2 to 1, waiting
+    $(row(card, "a"), ".less").click(); // the bin
+    await wait(700);
+    check(!sentOf(hass, "adifli/amount").length, "no amount for an item that is gone");
+    check(hass.services[0].service === "remove_item", "taken off the list");
+  },
+
+  async "a tap while an amount is on its way keeps the newer amount"() {
+    const hass = fakeHass();
+    const answers = [];
+    hass.answers["adifli/amount"] = () => new Promise((resolve) => answers.push(resolve));
+    const card = await mount(hass);
+    $(row(card, "a"), ".more").click();
+    await wait(700); // 3 is sent, not answered
+    $(row(card, "a"), ".more").click(); // 4 waits
+    answers[0]();
+    await wait();
+    check($(row(card, "a"), ".n").textContent === "4", "the newer amount stays shown");
+    await wait(700);
+    check(sentOf(hass, "adifli/amount").map((m) => m.amount).join() === "3,4", "both sent");
+    answers[1]();
+    await wait();
+    check($(row(card, "a"), ".n").textContent === "2", "then the view's amount again");
+  },
+
+  async "a tick keeps the keyboard on its checkbox"() {
+    const hass = fakeHass();
+    const card = await mount(hass);
+    const box = $(row(card, "a"), ".check");
+    box.focus();
+    box.click();
+    check(card.shadowRoot.activeElement === $(row(card, "a"), ".check"), "focus restored");
+    $(row(card, "a"), ".check").click();
+    await wait();
+    check(hass.services.length === 1, "a second tap while busy does nothing");
+  },
+
+  async "closing the results drops the answer still on its way"() {
+    const hass = fakeHass();
+    let late;
+    hass.answers["adifli/search"] = () => new Promise((resolve) => (late = resolve));
+    const card = await mount(hass);
+    await search(card, "קוטג");
+    check($(card, ".results").textContent === "Searching…", "searching");
+    $(card, "form .round").click(); // the close button
+    late({ products: copy(PRODUCTS) });
+    await wait();
+    check(!$$(card, ".results .result").length, "nothing shown");
+  },
+
+  async "a search started during an add stays open"() {
+    const hass = fakeHass();
+    let added;
+    hass.answers["adifli/search"] = () => ({ products: copy(PRODUCTS) });
+    hass.answers["adifli/add"] = () => new Promise((resolve) => (added = resolve));
+    const card = await mount(hass);
+    await search(card, "קוטג");
+    $$(card, ".results button.result")[0].click();
+    await search(card, "חלב תנובה");
+    added();
+    await wait();
+    check($$(card, ".results button.result").length === 3, "the new results stay");
+    check($(card, "input").value === "חלב תנובה", "and the words");
+  },
+
+  async "two letters are not searched but can be added as typed"() {
+    const hass = fakeHass();
+    const card = await mount(hass);
+    await search(card, "תה");
+    check(!hass.sent.length, "no search");
+    const rows = $$(card, ".results .result");
+    check(rows.length === 1 && rows[0].classList.contains("typed"), "only the as-typed row");
+    rows[0].click();
+    await wait();
+    check(hass.services[0].data.item === "תה", "added as typed");
   },
 
   async "a refused subscription is tried again, and not while the entity is unavailable"() {
@@ -255,8 +390,6 @@ const TESTS = {
     const hass = fakeHass();
     hass.answers["adifli/search"] = () => ({ products: copy(PRODUCTS) });
     const card = await mount(hass);
-    await search(card, "קו");
-    check(!hass.sent.length, "two characters are not searched");
     await search(card, "קוטג");
     check(sentOf(hass, "adifli/search").length === 1, "one search");
     check(sentOf(hass, "adifli/search")[0].text === "קוטג", "the words");

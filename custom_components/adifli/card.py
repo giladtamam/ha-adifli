@@ -8,6 +8,7 @@ the to-do services; what those cannot do is here. See docs/plan.md, v0.5.
 from __future__ import annotations
 
 import json
+import math
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
@@ -336,6 +337,8 @@ async def amount(
     if item is None:
         raise HomeAssistantError(translation_domain=DOMAIN, translation_key="item_gone")
     wanted = msg["amount"]
+    if not math.isfinite(wanted):
+        raise HomeAssistantError(translation_domain=DOMAIN, translation_key="refused")
     if item["estimatedWeightKg"] is not None:
         weight = _weight(wanted)
         changes: dict[str, Any] | None = (

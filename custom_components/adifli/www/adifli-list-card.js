@@ -193,23 +193,50 @@
       this._adding = null;
       this._open = false;
       this._onReady = () => {
-        // The websocket is back, maybe before Adifli is loaded again.
-        this._unsubscribe();
+        // The websocket is back, maybe before Adifli is loaded again. The old
+        // subscription died with the old connection: its id may be someone
+        // else's by now, so it is dropped without a word to the server.
+        this._unsubscribe(false);
         this._subscribe();
       };
     }
 
     setConfig(config) {
-      if (!config || !config.entity) throw new Error("entity is required");
+      if (!config) throw new Error("no configuration");
       const changed = this._config && this._config.entity !== config.entity;
+      if (changed) {
+        // Another list: nothing of the old one stays, and an amount still
+        // waiting goes to the list it was tapped on.
+        this._flush();
+        this._unsubscribe();
+      }
       this._config = config;
       if (changed) {
-        this._unsubscribe();
-        this._view = undefined;
+        this._pending.clear();
+        this._ticking.clear();
+        this._serial += 1;
+        this._searching = false;
         this._results = null;
+        this._searched = "";
+        this._adding = null;
+        this._open = false;
+        this._lost = false;
+        this._view = undefined;
         this._triedAt = 0;
+        if (this._input) this._input.value = "";
         this._draw();
         this._subscribe();
+      }
+    }
+
+    // Sends the amounts still waiting for their 600 ms now.
+    _flush() {
+      for (const [id, pending] of this._pending) {
+        if (pending.timer) {
+          clearTimeout(pending.timer);
+          pending.timer = null;
+          this._sendAmount(id);
+        }
       }
     }
 
@@ -245,14 +272,8 @@
       if (this._hass) this._hass.connection.removeEventListener("ready", this._onReady);
       clearTimeout(this._retry);
       this._retry = null;
-      // An amount still waiting for its 600 ms is sent now, not lost.
-      for (const [id, pending] of this._pending) {
-        if (pending.timer) {
-          clearTimeout(pending.timer);
-          pending.timer = null;
-          this._sendAmount(id);
-        }
-      }
+      // An amount still waiting is sent now, not lost.
+      this._flush();
       this._unsubscribe();
     }
 
@@ -268,7 +289,10 @@
 
     _isAvailable() {
       const state =
-        this._hass && this._config && this._hass.states[this._config.entity];
+        this._hass &&
+        this._config &&
+        this._config.entity &&
+        this._hass.states[this._config.entity];
       return Boolean(state) && state.state !== "unavailable";
     }
 
@@ -306,8 +330,8 @@
         .then(
           (unsub) => {
             // Taken off the page while the answer was on its way.
-            if (sub.dead) Promise.resolve(unsub()).catch(() => {});
-            else sub.unsub = unsub;
+            if (!sub.dead) sub.unsub = unsub;
+            else if (!sub.silent) Promise.resolve(unsub()).catch(() => {});
           },
           () => {
             if (!sub.dead) this._ended();
@@ -315,12 +339,13 @@
         );
     }
 
-    _unsubscribe() {
+    _unsubscribe(tell = true) {
       const sub = this._sub;
       if (!sub) return;
       this._sub = null;
       sub.dead = true;
-      if (sub.unsub) {
+      sub.silent = !tell;
+      if (tell && sub.unsub) {
         try {
           Promise.resolve(sub.unsub()).catch(() => {});
         } catch (_error) {
@@ -330,7 +355,8 @@
     }
 
     _ended() {
-      this._unsubscribe();
+      // Home Assistant ended it: there is nothing left to unsubscribe from.
+      this._unsubscribe(false);
       this._lost = true;
       this._draw();
       this._subscribe();
@@ -459,8 +485,18 @@
     }
 
     _search(text) {
-      if (text.length < SEARCH_MIN) return;
+      if (!text) return;
       const serial = ++this._serial;
+      if (text.length < SEARCH_MIN) {
+        // Too short for the catalog ("תה"): it can still go on as typed.
+        this._searching = false;
+        this._searched = text;
+        this._short = true;
+        this._results = [];
+        this._drawResults();
+        return;
+      }
+      this._short = false;
       this._searching = true;
       this._searched = text;
       this._drawResults();
@@ -492,11 +528,14 @@
     _add(product) {
       if (this._adding || product.on_list) return;
       this._adding = product.id;
+      const serial = this._serial;
       this._drawResults();
       this._send("adifli/add", { product_id: product.id }).then(
         () => {
           this._adding = null;
-          this._close();
+          // A search started meanwhile stays.
+          if (serial === this._serial) this._close();
+          else this._drawResults();
         },
         (error) => {
           this._adding = null;
@@ -509,6 +548,7 @@
     _addTyped() {
       if (this._adding) return;
       this._adding = "typed";
+      const serial = this._serial;
       this._drawResults();
       this._hass
         .callService(
@@ -520,7 +560,8 @@
         .then(
           () => {
             this._adding = null;
-            this._close();
+            if (serial === this._serial) this._close();
+            else this._drawResults();
           },
           () => {
             this._adding = null;
@@ -701,7 +742,7 @@
           ),
         ),
       );
-      if (!rows.length) {
+      if (!rows.length && !this._short) {
         rows.push(el("div", { class: "result muted", text: this._t("nothing") }));
       }
       rows.push(
@@ -735,7 +776,8 @@
           "aria-checked": String(item.done),
           "aria-label": item.name,
           "data-key": `check:${item.id}`,
-          disabled: busy,
+          // Not `disabled`: the keyboard's focus stays on it.
+          "aria-disabled": busy ? "true" : undefined,
           onclick: () => this._tick(item),
         },
         icon(item.done ? "mdi:check-circle" : "mdi:circle-outline"),
@@ -835,6 +877,7 @@
               ? el("button", {
                   type: "button",
                   class: "clear",
+                  "data-key": "clear",
                   text: this._t("clear"),
                   onclick: () => this._service("remove_completed_items", {}),
                 })

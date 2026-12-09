@@ -24,7 +24,7 @@ from custom_components.adifli.card import CARD_FILE, CARD_URL, VERSION, view
 from custom_components.adifli.const import DOMAIN, SEARCHES_A_MINUTE
 from custom_components.adifli.coordinator import ListState
 
-from .conftest import LIST_URL, PRICES_URL, fixture
+from .conftest import LIST_ID, LIST_URL, PRICES_URL, fixture
 
 TODO = "todo.qnyvt_lshbv"
 ITEMS_URL = f"{LIST_URL}/items"
@@ -648,9 +648,13 @@ async def test_an_amount_is_a_quantity_or_a_weight_by_the_item(
         (MILK, 0),
         (MILK, 100),
         (MILK, 1.5),
+        (MILK, "nan"),
+        (MILK, "inf"),
         (TOMATOES, 0),
         (TOMATOES, 100),
         (TOMATOES, -1),
+        (TOMATOES, "nan"),
+        (TOMATOES, "-inf"),
     ],
 )
 async def test_an_amount_out_of_range_is_refused_without_a_request(
@@ -870,3 +874,107 @@ async def test_a_product_without_a_barcode_is_never_searched(
 
 async def test_setup_without_the_card_in_use_still_loads(hass: HomeAssistant) -> None:
     assert await async_setup_component(hass, DOMAIN, {})
+
+
+async def test_after_ended_the_old_subscription_says_nothing_more(
+    hass: HomeAssistant, api, entry, hass_ws_client
+) -> None:
+    await setup(hass, entry)
+    client = await hass_ws_client(hass)
+    await subscribed(client)
+    old = entry.runtime_data
+
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert (await client.receive_json())["event"] == {"ended": True}
+
+    # The old coordinator has no card listening, and Home Assistant holds no
+    # subscription to end twice.
+    assert not old.card_ended
+    old.async_update_listeners()
+    assert await nothing_more(client)
+    await client.send_json_auto_id({"type": "unsubscribe_events", "subscription": 1})
+    assert not (await client.receive_json())["success"]
+
+
+async def test_a_product_that_was_bought_is_not_marked_as_on_the_list(
+    hass: HomeAssistant, api, entry, hass_ws_client
+) -> None:
+    bought = items()
+    bought[0]["done"] = True
+    adifli_has(api, bought)
+    await setup(hass, entry)
+    client = await hass_ws_client(hass)
+    api.post(RESOLVE_URL, json=found(suggestion(MILK_PRODUCT, "חלב 3% 1 ליטר")))
+
+    answer = await ask(client, "adifli/search", text="חלב")
+
+    # A tap on it unticks it.
+    assert answer["result"]["products"][0]["on_list"] is False
+
+
+async def test_only_the_last_200_products_found_are_remembered(
+    hass: HomeAssistant, api, entry
+) -> None:
+    await setup(hass, entry)
+    coordinator = entry.runtime_data
+
+    for page in range(21):
+        api.clear_requests()
+        api.post(
+            RESOLVE_URL,
+            json=found(
+                *(
+                    suggestion(f"gtin:{page:03d}{number:03d}:each", "מוצר")
+                    for number in range(10)
+                )
+            ),
+        )
+        await coordinator.search(LIST_ID, "מוצר")
+
+    assert len(coordinator.found) == 200
+    assert "gtin:000000:each" not in coordinator.found
+    assert "gtin:020009:each" in coordinator.found
+
+
+@pytest.mark.pictures
+async def test_one_round_of_picture_searches_at_a_time(
+    hass: HomeAssistant, api, entry, freezer
+) -> None:
+    release = asyncio.Event()
+
+    async def slow(method, url, data):
+        await release.wait()
+        return AiohttpClientMockResponse(method, url, json=found())
+
+    api.post(RESOLVE_URL, side_effect=slow)
+    with patch.object(images, "APART", 0):
+        await setup(hass, entry)
+        # Two polls while the first search still hangs.
+        await tick(hass, freezer)
+        await tick(hass, freezer)
+        assert len(searches(api)) == 1
+
+        release.set()
+        await looked(hass)
+    assert len(searches(api)) == 3
+
+
+@pytest.mark.pictures
+async def test_a_poll_just_after_an_add_does_not_take_the_new_picture(
+    hass: HomeAssistant, api, entry, freezer
+) -> None:
+    barcode_search(api, {})
+    with patch.object(images, "APART", 0):
+        await setup(hass, entry)
+        await looked(hass)
+        pictures = entry.runtime_data.images
+
+        # Kept by an add; a poll that read the list before it ends now.
+        await pictures.keep(COTTAGE, PICTURE)
+        await tick(hass, freezer)
+        assert pictures.of(COTTAGE) == PICTURE
+
+        # Still not on the list a while later: it goes.
+        await tick(hass, freezer)
+        assert pictures.of(COTTAGE) is None

@@ -31,6 +31,7 @@ _BARCODE = re.compile(r"gtin:(\d{6,14}):")
 # A product the catalog shows without a picture is asked about again then.
 NONE_WAITS = timedelta(days=30)
 FAILURE_WAITS = timedelta(days=1)
+JUST_KEPT = timedelta(seconds=90)
 # Between two barcode searches of one round.
 APART = 2.0
 
@@ -83,13 +84,17 @@ class Images:
             return
         data = coordinator.data or {}
         selected = {chosen[CONF_LIST_ID] for chosen in self._entry.data[CONF_LISTS]}
-        if any(data.get(list_id) is None for list_id in selected):
-            # A list that cannot be read keeps its pictures for when it can.
-            on_lists = None
-        else:
+        # A list that cannot be read keeps its pictures for when it can.
+        if all(data.get(list_id) is not None for list_id in selected):
             on_lists = self._on_lists()
+            now = dt_util.utcnow()
             gone = [
-                product_id for product_id in self._known if product_id not in on_lists
+                product_id
+                for product_id, known in self._known.items()
+                if product_id not in on_lists
+                # A poll that read the list just before an add must not
+                # take the new product's picture away.
+                and now - dt_util.parse_datetime(known["at"]) >= JUST_KEPT
             ]
             if gone:
                 for product_id in gone:

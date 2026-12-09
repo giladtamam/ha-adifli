@@ -676,6 +676,23 @@ selector, shows the real list with a picture and a price, a search adds a
 product and it is removed again, at phone width; no errors in the log;
 release v0.5.0.
 
+### As built (9 Dec 2026)
+
+Differences from the plan above, after the review of the built work (8/10):
+
+- On the connection's `ready` the old subscription is dropped without an
+  unsubscribe: its id belongs to the old connection and may be another
+  subscription's on the new one.
+- Words of 1 or 2 letters ("תה") are not searched, but the card offers them
+  "as typed".
+- An amount that is not a finite number is refused.
+- A picture kept by an add is not pruned for 90 seconds, so a poll that read
+  the list just before the add cannot take it away.
+- Choosing another list in the card's settings sends a waiting amount to the
+  old list and starts clean.
+- The ticked checkbox is `aria-disabled`, not `disabled`, so the keyboard's
+  focus stays on it.
+
 ## v1.0: ready for the HACS list
 
 Checked against the HACS and Home Assistant docs on 8 Dec 2026:

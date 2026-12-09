@@ -21,9 +21,9 @@ A dashboard card with the list, the picture and price of each product, and
 the total at your branch. Edit a dashboard → **Add card** → search for
 **Adifli list** → choose the list.
 
-- **Add a product:** type at least 3 letters and press Enter. A tap on a
-  product adds it with its price. The last row adds the words as you typed
-  them, as an item without a price.
+- **Add a product:** type and press Enter. A tap on a product adds it with
+  its price. The last row adds the words as you typed them, as an item
+  without a price (1 or 2 letters are not searched, only added as typed).
 - **Amount:** − and + on each row; at 1 the − removes the item.
 - **Bought:** tick an item to move it under "Bought"; "Clear" removes them.
 
