@@ -23,6 +23,7 @@
       pick: "Pick a product for “{name}”",
       more_letters: "Type at least 3 letters",
       at: "{amount} at {chain}",
+      use: "Use {product} for “{name}”",
       branches: "Branches",
       mine: "My branch",
       items_of: "{priced} of {of} items",
@@ -47,6 +48,7 @@
       pick: "בחירת מוצר עבור ״{name}״",
       more_letters: "כתבו לפחות 3 אותיות",
       at: "{amount} ב{chain}",
+      use: "להשתמש ב{product} עבור ״{name}״",
       branches: "סניפים",
       mine: "הסניף שלי",
       items_of: "{priced} מתוך {of} פריטים",
@@ -192,6 +194,8 @@
     .sheetrows { padding: 0 16px 12px; }
     .sheetrows .row { justify-content: space-between; }
     .sheetrows .what .chip { margin-inline-end: 6px; }
+    .sheetrows .row.mine .name { font-weight: 600; }
+    .chips button.chip { min-height: 28px; }
   `;
 
   class AdifliListCard extends HTMLElement {
@@ -747,7 +751,18 @@
       this._branchRows = el("div", { class: "sheetrows" });
       this._branches = el(
         "dialog",
-        { class: "sheet" },
+        {
+          class: "sheet",
+          // A tap on the dimmed page around it closes it.
+          onclick: (event) => {
+            if (event.target === this._branches) this._branches.close();
+          },
+          // The keyboard goes back to the chip that opened it.
+          onclose: () => {
+            const chip = this.shadowRoot.querySelector('[data-key="branches"]');
+            if (chip && this.isConnected) chip.focus();
+          },
+        },
         el("div", { class: "bar" }, this._branchesTitle, this._branchesClose),
         this._branchRows,
       );
@@ -780,20 +795,25 @@
       this._input.setAttribute("aria-label", this._t("search"));
       this._searcher.setAttribute("aria-label", this._t("search"));
       this._closer.setAttribute("aria-label", this._t("close"));
+      // The chips are built again: the keyboard stays where it was.
+      const active = this.shadowRoot.activeElement;
+      const focused = active && this._chips.contains(active) && active.dataset.key;
       this._drawHead();
+      if (focused) {
+        const again = this._chips.querySelector(`[data-key="${CSS.escape(focused)}"]`);
+        if (again) again.focus();
+      }
       this._drawResults();
       this._drawRows();
     }
 
     _drawHead() {
       const view = this._view;
-      const state = this._hass.states[this._config.entity];
-      this._title.textContent =
-        (view && view.name) ||
-        (state && state.attributes.friendly_name) ||
-        this._config.entity;
+      this._title.textContent = this._name();
       this._sum.replaceChildren();
       this._chips.replaceChildren();
+      // Also with no view: a list that is gone has no branches to show.
+      this._drawBranches();
       if (!view) return;
       if (view.total !== null) {
         this._sum.append(
@@ -818,7 +838,6 @@
           }),
         );
       }
-      this._drawBranches();
       if (view.total !== null && view.priced < view.of) {
         this._chips.append(
           el("span", {
@@ -836,9 +855,22 @@
       const wanted = this._config.direction;
       if (wanted === "ltr" || wanted === "rtl") return wanted;
       if (RTL.includes(this._language)) return "rtl";
-      const name = (this._view && this._view.name) || "";
-      const first = name.match(/\p{L}/u);
-      return first && /[֐-ࣿ]/.test(first[0]) ? "rtl" : "ltr";
+      // By the name the title shows, so it is right before the first view.
+      const first = this._name().match(/\p{L}/u);
+      return first && /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]/.test(first[0])
+        ? "rtl"
+        : "ltr";
+    }
+
+    // The list's name: from Adifli, else as Home Assistant knows the entity.
+    _name() {
+      const state = this._hass && this._hass.states[this._config.entity];
+      return (
+        (this._view && this._view.name) ||
+        (state && state.attributes.friendly_name) ||
+        this._config.entity ||
+        ""
+      );
     }
 
     _openBranches() {
@@ -1047,7 +1079,10 @@
               type: "button",
               class: "chip use",
               "data-key": `use:${item.id}`,
-              "aria-label": this._t("pick", { name: item.name }),
+              "aria-label": this._t("use", {
+                product: item.remembered.name,
+                name: item.name,
+              }),
               "aria-disabled": busy ? "true" : undefined,
               onclick: () => this._useRemembered(item),
               text: item.remembered.name,

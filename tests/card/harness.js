@@ -770,6 +770,106 @@ const TESTS = {
     check(adds.length === 1, "once");
     check(adds[0].product_id === "p9" && adds[0].replaces === "c", "the product, for that item");
     check(!$(row(card, "a"), ".chip.use"), "no chip where nothing is remembered");
+    const label = chip.getAttribute("aria-label");
+    check(label.includes("נייר אפייה סנו 20 מטר") && label.includes(view.items[2].name), label);
+    const pick = $(row(card, "c"), '[data-key="pick:c"]');
+    check(!pick || pick.getAttribute("aria-label") !== label, "not the pick button's words");
+  },
+
+  async "a remembered product Adifli refuses says so and can be tapped again"() {
+    const view = copy(VIEW);
+    view.items[2].remembered = { id: "p9", name: "נייר אפייה" };
+    const hass = fakeHass("en");
+    hass.answers["adifli/add"] = () => {
+      throw { code: "home_assistant_error", message: "Adifli said no" };
+    };
+    const card = await mount(hass, view);
+    $(row(card, "c"), ".chip.use").click();
+    await wait();
+    check(hass.toasts.length === 1, "said once");
+    check($(row(card, "c"), ".chip.use").getAttribute("aria-disabled") !== "true", "not busy any more");
+    $(row(card, "c"), ".chip.use").click();
+    await wait();
+    check(sentOf(hass, "adifli/add").length === 2, "a second tap is sent");
+  },
+
+  async "the direction is the title's, before the first view and with the list gone"() {
+    const hebrew = fakeHass("en");
+    hebrew.states[ENTITY].attributes.friendly_name = "קניות";
+    const before = await mount(hebrew, NO_VIEW);
+    check($(before, "ha-card").dir === "rtl", "by the entity's name, before a view");
+    hebrew.subscriptions[0].callback({ view: copy(VIEW) });
+    check($(before, "ha-card").dir === "rtl", "and it does not flip when the view comes");
+    check($(await mount(hebrew, null), "ha-card").dir === "rtl", "a list that is gone");
+    check($(await mount(fakeHass("en"), NO_VIEW), "ha-card").dir === "ltr", "an English name");
+    const arabic = fakeHass("en");
+    arabic.states[ENTITY].attributes.friendly_name = "ﻗﺎﺋﻤﺔ";
+    check($(await mount(arabic, NO_VIEW), "ha-card").dir === "rtl", "Arabic presentation forms");
+  },
+
+  async "the card's own words read in the language's direction"() {
+    const english = await mount(fakeHass("en"));
+    check($(english, "ha-card").dir === "rtl", "a Hebrew list");
+    check($(english, "ha-card").style.getPropertyValue("--said") === "ltr", "English words");
+    check(getComputedStyle($(english, ".note")).direction === "ltr", "the rule uses it");
+    const hebrew = await mount(fakeHass("he"));
+    check($(hebrew, "ha-card").style.getPropertyValue("--said") === "rtl", "Hebrew words");
+  },
+
+  async "the branches close by their button, a tap around them, another list and a list gone"() {
+    const view = copy(VIEW);
+    view.branches = [
+      { chain: "אושר עד", branch: "סגולה", total: "24.85", priced: 2, of: 2, mine: true },
+      { chain: "רמי לוי", branch: "בני ברק", total: "21.65", priced: 2, of: 2, mine: false },
+    ];
+    const hass = fakeHass("en");
+    const card = await mount(hass, view);
+    const dialog = $(card, "dialog");
+    const open = () => $(card, '[data-key="branches"]').click();
+    open();
+    $(dialog, ".bar button").click();
+    check(!dialog.open, "the close button");
+    open();
+    $(dialog, ".row").click();
+    check(dialog.open, "a tap inside leaves it open");
+    dialog.click();
+    check(!dialog.open, "a tap around it");
+    open();
+    hass.subscriptions[0].callback({ view: { ...copy(view), branches: [view.branches[0]] } });
+    check(!dialog.open, "one branch left");
+    hass.subscriptions[0].callback({ view: copy(view) });
+    open();
+    hass.subscriptions[0].callback({ view: null });
+    check(!dialog.open && !$$(dialog, ".row").length, "the list is gone: closed, no old rows");
+    hass.subscriptions[0].callback({ view: copy(view) });
+    open();
+    card.setConfig({ entity: OTHER });
+    check(!dialog.open && !$$(dialog, ".row").length, "another list");
+  },
+
+  async "the keyboard stays on the chip through a new view and returns to it on close"() {
+    const view = copy(VIEW);
+    view.branches = Array.from({ length: 8 }, (_, n) => ({
+      chain: `רשת ${n}`, branch: `סניף ${n}`, total: `${20 + n}.00`, priced: 2, of: 2, mine: n === 0,
+    }));
+    const hass = fakeHass("en");
+    const card = await mount(hass, view);
+    const chip = () => $(card, '[data-key="branches"]');
+    const first = chip();
+    first.focus();
+    hass.subscriptions[0].callback({ view: copy(view) });
+    check(chip() !== first, "the chip was built again");
+    check(card.shadowRoot.activeElement === chip(), "and has the keyboard");
+    chip().click();
+    const dialog = $(card, "dialog");
+    dialog.style.maxHeight = "120px";
+    dialog.scrollTop = 60;
+    check(dialog.scrollTop === 60, "scrolled");
+    hass.subscriptions[0].callback({ view: copy(view) });
+    check(dialog.scrollTop === 60, "a new view keeps the place");
+    dialog.close();
+    await wait(30); // `close` is fired in a task of its own
+    check(card.shadowRoot.activeElement === chip(), "back on the chip");
   },
 
   async "a list gone from Adifli, and an empty one, say so without a search field"() {

@@ -242,6 +242,8 @@ def test_a_ticked_item_shows_no_price_even_when_adifli_prices_it() -> None:
 
     assert by_id(shown)[MILK]["total"] is None
     assert by_id(shown)[MILK]["promotion"] is None
+    # Nor where it is cheaper: it is bought.
+    assert by_id(shown)[MILK]["cheaper"] is None
 
 
 def images_of(known: dict[str, str]):
@@ -1177,6 +1179,33 @@ def test_at_most_8_branches_and_none_without_a_basket_at_my_branch() -> None:
     assert branches_of(pricing) == []
 
 
+def test_branches_of_one_total_are_the_nearer_first_then_by_id() -> None:
+    def at(name: str, meters: int, prices: list[str | None]) -> dict:
+        there = other_branch(name, prices)
+        return {**there, "branch": {**there["branch"], "distanceMeters": meters}}
+
+    pricing = fixture("prices")
+    mine = pricing["branches"][0]
+    pricing["branches"] = [
+        mine,
+        at("far", 900, ["9.00", "1.00", None, None]),
+        at("b", 300, ["9.00", "1.00", None, None]),
+        at("a", 300, ["5.00", "5.00", None, None]),
+        at("near", 100, ["9.50", "0.50", None, None]),
+        at("nine", 5000, ["8.00", "1.00", None, None]),
+    ]
+
+    # As the server settles `cheapest`, so the chip and the second row agree.
+    # And 9.00 is less than 10.00: totals are compared as money, not text.
+    assert [row[:2] for row in branches_of(pricing)[1:]] == [
+        ("nine", "9.00"),
+        ("near", "10.00"),
+        ("a", "10.00"),
+        ("b", "10.00"),
+        ("far", "10.00"),
+    ]
+
+
 # ---- remembered picks ----
 
 
@@ -1265,6 +1294,68 @@ async def test_a_remembered_product_already_to_buy_is_not_offered(
 
     # The milk is on the list: a second one is not what "חלב" asks for.
     assert rows[NEW_ITEM]["remembered"] is None
+
+
+@pytest.mark.parametrize(
+    ("written", "asked"),
+    [
+        ("מלפפון", "מלפפונ"),
+        ("שום", "שומ"),
+        ("Tahini  Achva", " tahini achva"),
+        ("לחם\tאחיד", "לחם אחיד"),
+    ],
+    ids=["final nun", "final mem", "case and spaces", "a tab"],
+)
+async def test_words_are_the_same_whatever_their_final_letters_case_and_spaces(
+    hass: HomeAssistant, api, entry, written: str, asked: str
+) -> None:
+    await setup(hass, entry)
+    habits = entry.runtime_data.habits
+
+    await habits.remember_pick(written, suggestion(CUCUMBERS, "מלפפונים"))
+
+    assert habits.pick_for(asked)["id"] == CUCUMBERS
+    assert habits.pick_for(asked + " חמוץ") is None
+
+
+async def test_a_pick_keeps_the_picture_and_no_words_keep_nothing(
+    hass: HomeAssistant, api, entry, hass_storage
+) -> None:
+    await setup(hass, entry)
+    habits = entry.runtime_data.habits
+
+    await habits.remember_pick("  ", suggestion(COTTAGE, "קוטג' 5%"))
+    await habits.remember_pick(
+        "קוטג'", suggestion(COTTAGE, "קוטג' 5%", imageUrl=PICTURE)
+    )
+
+    picks = hass_storage[f"{DOMAIN}.{entry.entry_id}.habits"]["data"]["picks"]
+    assert list(picks) == ["קוטג'"]
+    assert habits.pick_for("קוטג'")["imageUrl"] == PICTURE
+    assert habits.product(COTTAGE)["nameHe"] == "קוטג' 5%"
+    assert habits.pick_for("") is None
+    assert habits.pick_for(None) is None
+    assert habits.product("gtin:0:each") is None
+
+
+async def test_words_picked_again_are_the_newest_so_they_are_kept_longest(
+    hass: HomeAssistant, api, entry
+) -> None:
+    await setup(hass, entry)
+    habits = entry.runtime_data.habits
+    await habits.remember_pick("חלב", suggestion(MILK_PRODUCT, "חלב 3%"))
+    for number in range(299):
+        await habits.remember_pick(
+            f"מוצר {number}", suggestion(f"gtin:{number:08d}:each", "מוצר")
+        )
+
+    # Picked again, for another product: the newest, with the new product.
+    await habits.remember_pick("חלב", suggestion(COTTAGE, "קוטג' 5%"))
+    await habits.remember_pick("עוד", suggestion("gtin:99999999:each", "עוד"))
+
+    assert habits.pick_for("חלב")["id"] == COTTAGE
+    assert habits.pick_for("מוצר 0") is None
+    assert habits.pick_for("מוצר 1") is not None
 
 
 async def test_only_the_last_300_picks_are_kept_and_they_leave_with_the_entry(

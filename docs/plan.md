@@ -774,7 +774,7 @@ behaves as v0.6 does.
   in the phone app's `aisles.dart`) the product last picked for them, kept
   in the shape a search gives it (`id, nameHe, brand, size, imageUrl,
   pricingUnit`) plus `at`. At most 300; the oldest leave first. Written by
-  `coordinator.remember_pick(words, product)`, which both pick paths call:
+  `coordinator.habits.remember_pick(words, product)`, which both pick paths call:
   `adifli/add` with `replaces`, and Configure's product step.
 - `remembered` is offered for an unticked free-text item whose plain name
   has a pick and whose product is not on the list unticked.

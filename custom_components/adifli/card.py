@@ -74,24 +74,29 @@ def _branches(pricing: dict[str, Any] | None, mine: str | None) -> list[dict[str
         if not have:
             continue
         rows.append(
-            {
-                "chain": total["branch"]["chainName"],
-                "branch": total["branch"]["branchName"],
-                "total": format(sum(have, Decimal(0)), ".2f"),
-                "priced": len(have),
-                "of": len(like),
-                "mine": total["branch"]["id"] == mine,
-            }
+            (
+                # My Branch, then the most of the basket, then the cheapest;
+                # equal totals as the server settles `cheapest`: the nearer
+                # branch, then by id.
+                (
+                    total["branch"]["id"] != mine,
+                    -len(have),
+                    sum(have, Decimal(0)),
+                    total["branch"].get("distanceMeters") or 0,
+                    total["branch"]["id"],
+                ),
+                {
+                    "chain": total["branch"]["chainName"],
+                    "branch": total["branch"]["branchName"],
+                    "total": format(sum(have, Decimal(0)), ".2f"),
+                    "priced": len(have),
+                    "of": len(like),
+                    "mine": total["branch"]["id"] == mine,
+                },
+            )
         )
-    rows.sort(
-        key=lambda row: (
-            not row["mine"],
-            row["priced"] != row["of"],
-            -row["priced"],
-            Decimal(row["total"]),
-        )
-    )
-    return rows[:BRANCHES_SHOWN]
+    rows.sort(key=lambda row: row[0])
+    return [row for _, row in rows[:BRANCHES_SHOWN]]
 
 
 def view(

@@ -27,8 +27,8 @@ def habits_store_of(hass: HomeAssistant, entry: ConfigEntry) -> Store[dict[str, 
 
 
 def plain(text: str) -> str:
-    """Words as they are compared: lower case, final letters folded, one
-    space between words (the phone app's `_plain`)."""
+    """Words as they are compared: lower case and final letters folded (the
+    phone app's `_plain`), and one space between words."""
     return " ".join(text.lower().translate(_FINALS).split())
 
 
@@ -71,4 +71,4 @@ class Habits:
         return None
 
     async def _save(self) -> None:
-        await self._store.async_save({"picks": self._picks})
+        await self._store.async_save({"picks": dict(self._picks)})
