@@ -30,6 +30,7 @@ export const TEXTS = {
     done_of: "{done} of {all}",
     all_done: "Everything is bought",
     failed: "That did not work. Try again",
+    not_at: "Not at {branch}",
     aisle_produce: "Fruit and vegetables",
     aisle_bakery: "Bread and bakery",
     aisle_dairy: "Dairy and eggs",
@@ -71,6 +72,7 @@ export const TEXTS = {
     done_of: "{done} מתוך {all}",
     all_done: "הכול נקנה",
     failed: "זה לא הצליח. נסו שוב",
+    not_at: "לא ב{branch}",
     aisle_produce: "ירקות ופירות",
     aisle_bakery: "לחמים ומאפים",
     aisle_dairy: "מוצרי חלב וביצים",
@@ -133,6 +135,7 @@ export const STYLE = `
   .results.loading { opacity: 0.6; }
   .result.for { min-height: 0; padding-block: 6px; font-size: 0.85rem; }
   .muted { color: var(--secondary-text-color); }
+  .cost { flex: none; white-space: nowrap; }
   .rows { margin-top: 10px; }
   .row { display: flex; align-items: center; gap: 10px; padding: 8px 0;
     min-height: 56px; }
@@ -177,7 +180,7 @@ export const STYLE = `
   /* The card's own words read in their language's direction, also in a
      card turned the other way by its list's name. */
   .chip.good, .chip.plain, .elsewhere, .fold .open span, .clear,
-  .result.muted, .typed .what, .sheet .title, .note, .n, .aisle,
+  .result.muted, .typed .what, .nothere, .per, .sheet .title, .note, .n, .aisle,
   .shop .failed, .shop .count {
     direction: var(--said, inherit); unicode-bidi: isolate;
     text-align: -webkit-match-parent; text-align: match-parent; }

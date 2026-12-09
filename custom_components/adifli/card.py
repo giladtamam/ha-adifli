@@ -40,6 +40,8 @@ VERSION = json.loads((Path(__file__).parent / "manifest.json").read_text("utf-8"
 
 SEARCH_MIN = 3
 SEARCH_MAX = 120
+# A search gives 10 products; two sets of results may be priced together.
+PRICED_MAX = 20
 
 
 async def async_setup_card(hass: HomeAssistant) -> None:
@@ -50,7 +52,7 @@ async def async_setup_card(hass: HomeAssistant) -> None:
             for file in CARD_FILES
         ]
     )
-    for command in (subscribe, search, add, amount):
+    for command in (subscribe, search, priced, add, amount):
         websocket_api.async_register_command(hass, command)
     if "frontend" in hass.config.components:
         from homeassistant.components import frontend  # noqa: PLC0415
@@ -318,6 +320,46 @@ async def search(
             ]
         },
     )
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "adifli/priced",
+        vol.Required("entity_id"): cv.entity_id,
+        vol.Required("product_ids"): vol.All([str], vol.Length(max=PRICED_MAX)),
+    }
+)
+@websocket_api.async_response
+async def priced(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """What the products a search found cost at My Branch, by product id.
+
+    Empty when there is nothing to tell: no My Branch, a server that does
+    not price for Home Assistant, or too many reads.
+    """
+    coordinator, _, list_id = _the_list(
+        hass, connection, msg["entity_id"], POLICY_CONTROL
+    )
+    try:
+        prices = await coordinator.priced(
+            list_id,
+            [
+                product_id
+                for product_id in msg["product_ids"]
+                # Only what a search found, and what the route can price.
+                if product_id in coordinator.found
+                and product_id.endswith((":each", ":kg"))
+            ],
+        )
+    except AuthExpired as error:
+        coordinator.config_entry.async_start_reauth(hass)
+        raise HomeAssistantError(
+            translation_domain=DOMAIN, translation_key="connection_ended"
+        ) from error
+    connection.send_result(msg["id"], prices)
 
 
 @websocket_api.websocket_command(

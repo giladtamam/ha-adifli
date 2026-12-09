@@ -45,6 +45,12 @@ if TYPE_CHECKING:
 _LOGGER = logging.getLogger(__name__)
 
 FOUND_KEPT = 200
+# Prices of the products a search found: the server gives an account 120
+# reads in 15 minutes, shared with the phone; the card takes half.
+PRICED_IN_WINDOW = 60
+PRICED_WINDOW = timedelta(minutes=15)
+# The smallest radius the contract takes: only My Branch is wanted.
+PRICED_RADIUS = 2000
 # A server that does not open a feature to Home Assistant is asked again then.
 CLOSED_FOR = timedelta(hours=24)
 MINUTE = timedelta(minutes=1)
@@ -147,6 +153,12 @@ class AdifliCoordinator(DataUpdateCoordinator[dict[str, ListState | None]]):
         # suggestions, pictures, alerts. In memory: a reload asks again.
         self._closed_at: dict[str, datetime] = {}
 
+        # The prices of search results: by (branch, product), when read and
+        # what; the reads of this window; and until when a 429 stops them.
+        self._priced: dict[tuple[str, str], tuple[datetime, dict[str, Any]]] = {}
+        self._priced_at: deque[datetime] = deque(maxlen=PRICED_IN_WINDOW)
+        self._priced_from: datetime | None = None
+
     def allows(self, feature: str) -> bool:
         """Whether the server may be asked for this feature now."""
         closed = self._closed_at.get(feature)
@@ -215,6 +227,85 @@ class AdifliCoordinator(DataUpdateCoordinator[dict[str, ListState | None]]):
         while len(self.found) > FOUND_KEPT:
             del self.found[next(iter(self.found))]
         return products
+
+    async def priced(self, list_id: str, product_ids: list[str]) -> dict[str, Any]:
+        """What one of each product costs at My Branch: by product id,
+        `{price, promotion, sold}`. A product nothing is known about is left
+        out, and without My Branch, on a server that keeps this closed, or
+        past the limit, so are all of them: this never fails a search."""
+        branch_id = self.my_branch(list_id)
+        if branch_id is None:
+            return {}
+        now = dt_util.utcnow()
+        answer: dict[str, Any] = {}
+        ask: list[str] = []
+        for product_id in dict.fromkeys(product_ids):
+            known = self._priced.get((branch_id, product_id))
+            if known and now - known[0] < PRICES_INTERVAL:
+                answer[product_id] = known[1]
+            else:
+                ask.append(product_id)
+        reads = self._priced_at
+        if (
+            not ask
+            or not self.allows("prices")
+            or (self._priced_from is not None and now < self._priced_from)
+            or (len(reads) == reads.maxlen and now - reads[0] < PRICED_WINDOW)
+        ):
+            return answer
+        reads.append(now)
+        try:
+            pricing = await self.client.price_products(
+                branch_id,
+                PRICED_RADIUS,
+                [
+                    {
+                        # The place in the question: an item id is shorter
+                        # than a product id may be.
+                        "itemId": str(index),
+                        "exactProductId": product_id,
+                        **(
+                            {"estimatedWeightKg": "1"}
+                            if product_id.endswith(":kg")
+                            else {"quantity": 1}
+                        ),
+                    }
+                    for index, product_id in enumerate(ask)
+                ],
+            )
+        except AuthExpired:
+            raise
+        except RateLimited:
+            self._priced_from = now + PRICED_WINDOW
+            return answer
+        except AdifliError as error:
+            self.closes("prices", error)
+            _LOGGER.debug("Prices of search results not read: %s", error)
+            return answer
+        asked = {str(index): product_id for index, product_id in enumerate(ask)}
+        for item in pricing["items"]:
+            product_id = asked.get(item["itemId"])
+            price = item["myBranch"]
+            if product_id is None:
+                continue
+            if price:
+                promotion = price["promotion"]
+                one = {
+                    "price": price["estimatedTotal"],
+                    "promotion": promotion["description"] if promotion else None,
+                    "sold": True,
+                }
+            elif item["unpricedReason"] == "not_at_my_branch":
+                one = {"price": None, "promotion": None, "sold": False}
+            else:
+                # My Branch has no price list now: nothing to say.
+                continue
+            answer[product_id] = one
+            self._priced.pop((branch_id, product_id), None)
+            self._priced[(branch_id, product_id)] = (now, one)
+        while len(self._priced) > FOUND_KEPT:
+            del self._priced[next(iter(self._priced))]
+        return answer
 
     def may_search(self) -> bool:
         """Count one search; False when this minute had its share already."""

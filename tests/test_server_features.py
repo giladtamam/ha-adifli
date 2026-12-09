@@ -7,6 +7,7 @@ from datetime import timedelta
 
 import pytest
 from freezegun.api import FrozenDateTimeFactory
+from homeassistant.config_entries import SOURCE_REAUTH
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
@@ -19,7 +20,19 @@ from custom_components.adifli.api import (
 )
 from custom_components.adifli.const import API_URL
 
-from .conftest import TOKEN
+from .conftest import LIST_ID, LIST_URL, PRICES_URL, TOKEN, fixture
+from .test_card import (
+    COFFEE_PRODUCT,
+    COTTAGE,
+    CUCUMBERS,
+    MILK_PRODUCT,
+    RESOLVE_URL,
+    ask,
+    found,
+    suggestion,
+)
+
+PRICED_URL = f"{API_URL}/v1/lists/prices"
 
 NOT_FOR_HA = {"error": "home_assistant_forbidden"}
 
@@ -121,3 +134,283 @@ async def test_a_closed_feature_is_asked_again_after_a_day_and_after_a_reload(
     await hass.async_block_till_done()
     assert entry.runtime_data is not coordinator
     assert entry.runtime_data.allows("alerts")
+
+
+# ---- the prices of what a search found ----
+
+
+def a_price(index: int, total: str, promotion: str | None = None) -> dict:
+    """An item of `guestListPricingSchema` that My Branch prices."""
+    return {
+        "itemId": str(index),
+        "nameHe": "מוצר",
+        "myBranch": {
+            "regularPrice": total,
+            "pricingUnit": "each",
+            "estimatedTotal": total,
+            "sourceUpdatedAt": "2026-12-05T21:00:00.000Z",
+            "promotion": {
+                **fixture("prices")["items"][0]["myBranch"]["promotion"],
+                "description": promotion,
+            }
+            if promotion
+            else None,
+        },
+        "unpricedReason": None,
+        "cheaperNearby": None,
+    }
+
+
+def no_price(index: int, reason: str = "not_at_my_branch") -> dict:
+    return {
+        "itemId": str(index),
+        "nameHe": "מוצר",
+        "myBranch": None,
+        "unpricedReason": reason,
+        "cheaperNearby": None,
+    }
+
+
+def priced_answer(*priced_items: dict) -> dict:
+    return {**fixture("prices"), "items": list(priced_items)}
+
+
+def price_reads(api) -> list[dict]:
+    return [call[2] for call in api.mock_calls if str(call[1]) == PRICED_URL]
+
+
+async def searched(hass: HomeAssistant, api, hass_ws_client, *products: dict):
+    """A card that searched and was shown these products."""
+    client = await hass_ws_client(hass)
+    api.post(RESOLVE_URL, json=found(*products))
+    assert (await ask(client, "adifli/search", text="קוטג"))["success"]
+    return client
+
+
+THREE = (
+    suggestion(COTTAGE, "קוטג' 5%"),
+    suggestion(CUCUMBERS, "מלפפונים"),
+    suggestion(COFFEE_PRODUCT, "קפה נמס"),
+)
+THREE_IDS = [COTTAGE, CUCUMBERS, COFFEE_PRODUCT]
+
+
+async def test_what_a_search_found_is_priced_at_my_branch_one_of_each(
+    hass: HomeAssistant, api, entry, hass_ws_client
+) -> None:
+    await setup(hass, entry)
+    client = await searched(
+        hass, api, hass_ws_client, *THREE, suggestion(MILK_PRODUCT, "חלב")
+    )
+    api.post(
+        PRICED_URL,
+        json=priced_answer(
+            a_price(0, "5.90", "2 ב-10 ₪"),
+            a_price(1, "7.90"),
+            no_price(2),
+            no_price(3, "my_branch_unavailable"),
+        ),
+    )
+
+    answer = await ask(
+        client,
+        "adifli/priced",
+        # One no search found, one the route cannot price, and one twice.
+        product_ids=[*THREE_IDS, MILK_PRODUCT, "gtin:1:each", "manual:x", COTTAGE],
+    )
+
+    assert price_reads(api) == [
+        {
+            "branchId": "osher-ad-segula",
+            "radiusMeters": 2000,
+            "items": [
+                {"itemId": "0", "exactProductId": COTTAGE, "quantity": 1},
+                {"itemId": "1", "exactProductId": CUCUMBERS, "estimatedWeightKg": "1"},
+                {"itemId": "2", "exactProductId": COFFEE_PRODUCT, "quantity": 1},
+                {"itemId": "3", "exactProductId": MILK_PRODUCT, "quantity": 1},
+            ],
+        }
+    ]
+    assert answer["result"] == {
+        COTTAGE: {"price": "5.90", "promotion": "2 ב-10 ₪", "sold": True},
+        CUCUMBERS: {"price": "7.90", "promotion": None, "sold": True},
+        COFFEE_PRODUCT: {"price": None, "promotion": None, "sold": False},
+        # Nothing is known about the milk: it is left out.
+    }
+
+
+async def test_a_product_is_priced_once_in_15_minutes(
+    hass: HomeAssistant, api, entry, hass_ws_client, freezer: FrozenDateTimeFactory
+) -> None:
+    await setup(hass, entry)
+    client = await searched(hass, api, hass_ws_client, *THREE)
+    api.post(PRICED_URL, json=priced_answer(a_price(0, "5.90")))
+
+    first = await ask(client, "adifli/priced", product_ids=[COTTAGE])
+    again = await ask(client, "adifli/priced", product_ids=[COTTAGE])
+
+    assert first["result"] == again["result"] != {}
+    assert len(price_reads(api)) == 1
+    # Only the one not priced yet is asked about.
+    await ask(client, "adifli/priced", product_ids=[COTTAGE, CUCUMBERS])
+    assert [item["exactProductId"] for item in price_reads(api)[1]["items"]] == [
+        CUCUMBERS
+    ]
+
+    freezer.tick(timedelta(minutes=15))
+    later = await hass_ws_client(hass)
+    await ask(later, "adifli/priced", product_ids=[COTTAGE])
+    assert len(price_reads(api)) == 3
+
+
+async def test_without_my_branch_nothing_is_priced_and_nothing_is_asked(
+    hass: HomeAssistant, api, entry, hass_ws_client
+) -> None:
+    api.clear_requests()
+    api.get(LIST_URL, json=fixture("list"))
+    api.get(PRICES_URL, json={**fixture("prices"), "myBranch": None})
+    await setup(hass, entry)
+    client = await searched(hass, api, hass_ws_client, *THREE)
+    api.post(PRICED_URL, json=priced_answer(a_price(0, "5.90")))
+
+    answer = await ask(client, "adifli/priced", product_ids=THREE_IDS)
+
+    assert answer["result"] == {}
+    assert not price_reads(api)
+
+
+async def test_a_server_that_does_not_price_for_home_assistant_is_asked_once_a_day(
+    hass: HomeAssistant, api, entry, hass_ws_client, freezer: FrozenDateTimeFactory
+) -> None:
+    await setup(hass, entry)
+    client = await searched(hass, api, hass_ws_client, *THREE)
+    api.post(PRICED_URL, status=403, json=NOT_FOR_HA)
+
+    for _ in range(3):
+        answer = await ask(client, "adifli/priced", product_ids=THREE_IDS)
+        # As v0.6: the results simply have no prices.
+        assert answer["success"]
+        assert answer["result"] == {}
+    assert len(price_reads(api)) == 1
+
+    # A day on a websocket's login has ended: the card's side is asked.
+    freezer.tick(timedelta(hours=23, minutes=59))
+    assert await entry.runtime_data.priced(LIST_ID, THREE_IDS) == {}
+    assert len(price_reads(api)) == 1
+    freezer.tick(timedelta(minutes=1))
+    assert await entry.runtime_data.priced(LIST_ID, THREE_IDS) == {}
+    assert len(price_reads(api)) == 2
+
+
+async def test_a_reload_asks_a_server_that_did_not_price_again(
+    hass: HomeAssistant, api, entry, hass_ws_client
+) -> None:
+    await setup(hass, entry)
+    client = await searched(hass, api, hass_ws_client, *THREE)
+    api.post(PRICED_URL, status=403, json=NOT_FOR_HA)
+    await ask(client, "adifli/priced", product_ids=THREE_IDS)
+
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert (await ask(client, "adifli/search", text="קוטג"))["success"]
+    await ask(client, "adifli/priced", product_ids=THREE_IDS)
+
+    assert len(price_reads(api)) == 2
+
+
+@pytest.mark.parametrize(
+    "refused",
+    [
+        {"status": 403, "json": {"error": "customer_role_required"}},
+        {"status": 400, "json": {"error": "my_branch_not_offered"}},
+        {"status": 503, "json": {"error": "comparison_unavailable"}},
+    ],
+    ids=["another 403", "branch not offered", "503"],
+)
+async def test_a_price_read_refused_another_way_says_nothing_and_is_asked_again(
+    hass: HomeAssistant, api, entry, hass_ws_client, refused
+) -> None:
+    await setup(hass, entry)
+    client = await searched(hass, api, hass_ws_client, *THREE)
+    api.post(PRICED_URL, **refused)
+
+    for _ in range(2):
+        answer = await ask(client, "adifli/priced", product_ids=THREE_IDS)
+        assert answer["success"]
+        assert answer["result"] == {}
+
+    assert len(price_reads(api)) == 2
+    assert entry.runtime_data.allows("prices")
+
+
+async def test_a_429_stops_the_price_reads_for_15_minutes(
+    hass: HomeAssistant, api, entry, hass_ws_client, freezer: FrozenDateTimeFactory
+) -> None:
+    await setup(hass, entry)
+    client = await searched(hass, api, hass_ws_client, *THREE)
+    api.post(PRICED_URL, status=429, json={"error": "list_pricing_rate_limited"})
+
+    for _ in range(2):
+        assert (await ask(client, "adifli/priced", product_ids=THREE_IDS))[
+            "result"
+        ] == {}
+    assert len(price_reads(api)) == 1
+    assert entry.runtime_data.allows("prices")
+
+    freezer.tick(timedelta(minutes=14, seconds=59))
+    soon = await hass_ws_client(hass)
+    await ask(soon, "adifli/priced", product_ids=THREE_IDS)
+    assert len(price_reads(api)) == 1
+    freezer.tick(timedelta(seconds=1))
+    later = await hass_ws_client(hass)
+    await ask(later, "adifli/priced", product_ids=THREE_IDS)
+    assert len(price_reads(api)) == 2
+
+
+async def test_at_most_60_price_reads_in_15_minutes(
+    hass: HomeAssistant, api, entry, hass_ws_client, freezer: FrozenDateTimeFactory
+) -> None:
+    await setup(hass, entry)
+    client = await hass_ws_client(hass)
+    ids = [f"gtin:72900000{number:05d}:each" for number in range(62)]
+    for product_id in ids:
+        entry.runtime_data.found[product_id] = suggestion(product_id, "מוצר")
+    api.post(PRICED_URL, json=priced_answer(a_price(0, "5.90")))
+
+    for product_id in ids[:61]:
+        answer = await ask(client, "adifli/priced", product_ids=[product_id])
+
+    assert len(price_reads(api)) == 60
+    assert answer["result"] == {}
+    # What was read before the limit is still told.
+    assert (await ask(client, "adifli/priced", product_ids=[ids[0]]))["result"]
+
+    freezer.tick(timedelta(minutes=15))
+    later = await hass_ws_client(hass)
+    assert (await ask(later, "adifli/priced", product_ids=[ids[61]]))["result"]
+    assert len(price_reads(api)) == 61
+
+
+async def test_a_price_read_on_an_ended_connection_asks_to_reconnect(
+    hass: HomeAssistant, api, entry, hass_ws_client
+) -> None:
+    await setup(hass, entry)
+    client = await searched(hass, api, hass_ws_client, *THREE)
+    api.post(PRICED_URL, status=401)
+
+    answer = await ask(client, "adifli/priced", product_ids=THREE_IDS)
+
+    assert answer["error"]["translation_key"] == "connection_ended"
+    assert entry.async_get_active_flows(hass, {SOURCE_REAUTH})
+
+
+async def test_a_user_who_may_only_look_gets_no_prices_of_products(
+    hass: HomeAssistant, api, entry, hass_ws_client, hass_read_only_access_token
+) -> None:
+    await setup(hass, entry)
+    client = await hass_ws_client(hass, hass_read_only_access_token)
+
+    answer = await ask(client, "adifli/priced", product_ids=THREE_IDS)
+
+    assert answer["error"]["code"] == "unauthorized"
+    assert not price_reads(api)

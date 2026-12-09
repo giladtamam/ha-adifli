@@ -1072,6 +1072,91 @@ const TESTS = {
     check(subs[4] === "", "a name of its own needs none");
   },
 
+  async "a second after the products arrive their prices are asked for once, and shown"() {
+    const hass = fakeHass("en");
+    const product = (id, by_weight = false) => ({
+      id, name: "נוזל ומרכך כביסה כבי", brand: null, size: null, image: null, by_weight, on_list: false,
+    });
+    hass.answers["adifli/search"] = () => ({
+      products: [product("gtin:1:each"), product("gtin:2:each"), product("gtin:3:kg", true), product("gtin:4:each")],
+    });
+    hass.answers["adifli/priced"] = () => ({
+      "gtin:1:each": { price: "24.90", promotion: "2 ב-40 ₪", sold: true },
+      "gtin:2:each": { price: null, promotion: null, sold: false },
+      "gtin:3:kg": { price: "7.90", promotion: null, sold: true },
+    });
+    const card = await mount(hass);
+    await search(card, "נוזל כביסה");
+    await wait(900);
+    check(!sentOf(hass, "adifli/priced").length, "not before a second");
+    check(!$(card, ".results .price"), "no prices yet");
+    $$(card, ".results button.result")[2].focus();
+    await wait(200);
+    const asked = sentOf(hass, "adifli/priced");
+    check(asked.length === 1 && asked[0].entity_id === ENTITY, "asked once");
+    check(asked[0].product_ids.join() === "gtin:1:each,gtin:2:each,gtin:3:kg,gtin:4:each", "for what is shown");
+    const rows = $$(card, ".results button.result");
+    check($(rows[0], ".price").textContent === "₪24.90", "the price at my branch");
+    check($(rows[0], ".chip").textContent === "2 ב-40 ₪", "its promotion");
+    check(!$(rows[1], ".price") && $(rows[1], ".nothere").textContent === "Not at אושר עד", "not sold there");
+    check($(rows[2], ".cost").textContent === "₪7.90 / kg", "a weight is priced by the kilo");
+    check(!$(rows[3], ".price") && !$(rows[3], ".nothere") && !$(rows[3], ".chip"), "nothing known, nothing said");
+    // v0.6.3's barcode still tells apart what reads the same.
+    check($(rows[0], ".sub").textContent === "1", "the barcode stays");
+    check(card.shadowRoot.activeElement === rows[2], "the keyboard stays on its product");
+    // The same words again: what is priced is not asked about twice.
+    $(card, "input").value = "נוזל כביסה כבי";
+    $(card, "input").dispatchEvent(new Event("input"));
+    await wait(1700);
+    check(sentOf(hass, "adifli/priced").length === 2, "only the product not priced yet");
+    check(sentOf(hass, "adifli/priced")[1].product_ids.join() === "gtin:4:each", "by its id");
+    // A closed search forgets them: the next one asks afresh.
+    $(card, "form .round").click();
+    await search(card, "נוזל כביסה");
+    check(!$(card, ".results .price"), "closed: the prices are gone");
+    await wait(1100);
+    check(sentOf(hass, "adifli/priced")[2].product_ids.length === 4, "and asked again");
+  },
+
+  async "words still being typed are not priced, and neither is a closed search"() {
+    const hass = fakeHass();
+    hass.answers["adifli/search"] = (message) => ({
+      products: [{ ...copy(PRODUCTS[0]), id: `gtin:${message.text.length}:each` }],
+    });
+    hass.answers["adifli/priced"] = () => ({});
+    const card = await mount(hass);
+    await search(card, "קוטג");
+    await wait(600);
+    await search(card, "קוטג' תנובה");
+    await wait(1100);
+    const asked = sentOf(hass, "adifli/priced");
+    check(asked.length === 1 && asked[0].product_ids.join() === "gtin:11:each", "only the last words");
+    await search(card, "קוטג' 5%");
+    $(card, "form .round").click();
+    await wait(1100);
+    check(sentOf(hass, "adifli/priced").length === 1, "closed before the second: not asked");
+    await search(card, "קוטג' 9%");
+    document.getElementById("stage").replaceChildren();
+    await wait(1100);
+    check(sentOf(hass, "adifli/priced").length === 1, "off the page: not asked");
+  },
+
+  async "a server with no prices leaves the products as they were, and says nothing"() {
+    for (const answer of [() => ({}), () => Promise.reject({ message: "no answer" })]) {
+      const hass = fakeHass();
+      hass.answers["adifli/search"] = () => ({ products: copy(PRODUCTS) });
+      hass.answers["adifli/priced"] = answer;
+      const card = await mount(hass);
+      await search(card, "קוטג");
+      const before = $(card, ".results").textContent;
+      await wait(1100);
+      check(sentOf(hass, "adifli/priced").length === 1, "asked");
+      check($(card, ".results").textContent === before, "the same products, the same words");
+      check(!$(card, ".results .price") && !$(card, ".results .nothere"), "no prices");
+      check(!hass.toasts.length, "nothing is said");
+    }
+  },
+
   async "a tapped regular that left gives the keyboard to the search field"() {
     const view = copy(VIEW);
     view.regulars = [{ id: "p7", name: "קוטג'" }, { id: null, name: "נרות" }];

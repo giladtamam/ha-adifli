@@ -185,6 +185,18 @@ class AdifliClient:
         """The account's price alerts (`priceAlertListResponseSchema`)."""
         return (await self._request("GET", "/v1/customer/price-alerts"))["alerts"]
 
+    async def price_products(
+        self, branch_id: str, radius_meters: int, items: list[dict[str, Any]]
+    ) -> dict[str, Any]:
+        """Products priced at a branch (`guestListPricingRequestSchema`): each
+        item is `{itemId, exactProductId}` with a `quantity`, or for a
+        product by weight an `estimatedWeightKg`. Ticket 311."""
+        return await self._request(
+            "POST",
+            "/v1/lists/prices",
+            json={"branchId": branch_id, "radiusMeters": radius_meters, "items": items},
+        )
+
     async def resolve(self, text: str, branch_id: str | None) -> list[dict[str, Any]]:
         """Up to 10 catalog products for free text; none when nothing fits.
 

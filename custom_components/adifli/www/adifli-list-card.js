@@ -11,6 +11,7 @@ import { STYLE, TEXTS } from "./adifli-list-card-texts.js?v=0.7.0";
   const SEARCH_MIN = 3;
   const AMOUNT_WAIT = 600;
   const TYPING_WAIT = 500;
+  const PRICED_WAIT = 1000;
   const RETRY_WAIT = 5000;
 
   // The amount after a tap on + (1) or − (-1); null when − removes the item.
@@ -94,6 +95,8 @@ import { STYLE, TEXTS } from "./adifli-list-card-texts.js?v=0.7.0";
       this._picking = null;
       this._words = "";
       this._typing = null;
+      this._prices = new Map(); // product id -> { price, promotion, sold }
+      this._pricing = null;
       this._open = false;
       this._failed = false; // the last tick did not reach Adifli
       this._lock = null; // the screen's wake lock, in shopping mode
@@ -131,6 +134,8 @@ import { STYLE, TEXTS } from "./adifli-list-card-texts.js?v=0.7.0";
         this._picking = null;
         this._words = "";
         clearTimeout(this._typing);
+        clearTimeout(this._pricing);
+        this._prices.clear();
         this._open = false;
         this._lost = false;
         this._view = undefined;
@@ -184,6 +189,7 @@ import { STYLE, TEXTS } from "./adifli-list-card-texts.js?v=0.7.0";
       if (this._hass) this._hass.connection.removeEventListener("ready", this._onReady);
       clearTimeout(this._retry);
       clearTimeout(this._typing);
+      clearTimeout(this._pricing);
       this._retry = null;
       if (this._branches && this._branches.open) this._branches.close();
       if (this._shop && this._shop.open) this._shop.close();
@@ -445,6 +451,7 @@ import { STYLE, TEXTS } from "./adifli-list-card-texts.js?v=0.7.0";
         return;
       }
       const serial = ++this._serial;
+      clearTimeout(this._pricing);
       this._words = text;
       if (text.length < SEARCH_MIN) {
         // Too short for the catalog ("תה"): it can still go on as typed.
@@ -466,6 +473,7 @@ import { STYLE, TEXTS } from "./adifli-list-card-texts.js?v=0.7.0";
           this._searching = false;
           this._results = answer.products;
           this._drawResults();
+          this._price();
         },
         (error) => {
           if (serial !== this._serial) return;
@@ -479,8 +487,29 @@ import { STYLE, TEXTS } from "./adifli-list-card-texts.js?v=0.7.0";
       );
     }
 
+    // What the products cost at My Branch, once they stayed on screen for a
+    // second: words still being typed are not priced. No answer, no prices.
+    _price() {
+      const ids = this._results
+        .map((product) => product.id)
+        .filter((id) => !this._prices.has(id));
+      if (!ids.length) return;
+      const serial = this._serial;
+      this._pricing = setTimeout(() => {
+        this._send("adifli/priced", { product_ids: ids }).then(
+          (prices) => {
+            for (const id of Object.keys(prices || {})) this._prices.set(id, prices[id]);
+            if (serial === this._serial) this._drawResults();
+          },
+          () => {},
+        );
+      }, PRICED_WAIT);
+    }
+
     _close() {
       clearTimeout(this._typing);
+      clearTimeout(this._pricing);
+      this._prices.clear();
       this._serial += 1;
       this._searching = false;
       this._results = null;
@@ -1093,6 +1122,12 @@ import { STYLE, TEXTS } from "./adifli-list-card-texts.js?v=0.7.0";
         const digits = /^gtin:(\d+):/.exec(product.id);
         return times.get(said(product)) > 1 && digits ? digits[1] : null;
       };
+      const branch = this._view && this._view.branch;
+      // The keyboard stays on its product when the prices arrive.
+      const active = this.shadowRoot.activeElement;
+      const held = active && box.contains(active) && active.dataset.product;
+      // At My Branch; nothing is known before the prices arrive.
+      const cost = (product) => this._prices.get(product.id) || { sold: true };
       const rows = (this._results || []).map((product) =>
         el(
           "button",
@@ -1115,7 +1150,23 @@ import { STYLE, TEXTS } from "./adifli-list-card-texts.js?v=0.7.0";
                 .filter(Boolean)
                 .join(" · "),
             }),
+            cost(product).promotion
+              ? el("span", { class: "chip", text: cost(product).promotion })
+              : null,
+            !cost(product).sold && branch
+              ? el("div", { class: "sub nothere", text: this._t("not_at", { branch }) })
+              : null,
           ),
+          cost(product).price
+            ? el(
+                "span",
+                { class: "cost" },
+                money(cost(product).price, "price"),
+                product.by_weight
+                  ? el("span", { class: "sub per", text: ` / ${this._t("kg")}` })
+                  : null,
+              )
+            : null,
           el(
             "span",
             {
@@ -1160,6 +1211,8 @@ import { STYLE, TEXTS } from "./adifli-list-card-texts.js?v=0.7.0";
         );
       }
       box.replaceChildren(...rows);
+      const again = held && box.querySelector(`[data-product="${CSS.escape(held)}"]`);
+      if (again) again.focus();
     }
 
     _row(item) {
