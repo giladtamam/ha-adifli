@@ -237,6 +237,7 @@
       background: var(--card-background-color, #fff); }
     .shop .bar { position: sticky; top: 0; z-index: 1; display: flex;
       align-items: center; gap: 12px; padding: 10px 16px;
+      padding-top: calc(10px + env(safe-area-inset-top, 0px));
       background: inherit; border-bottom: 1px solid var(--divider-color); }
     .shop .count { flex: 1; font-size: 1.25rem; font-weight: 500; }
     .shop .failed { padding: 8px 16px; color: var(--error-color, #b00020); }
@@ -848,7 +849,8 @@
         },
         icon("mdi:cart-outline"),
       );
-      this._shopCount = el("div", { class: "count" });
+      // Said aloud when a ticked row leaves.
+      this._shopCount = el("div", { class: "count", "aria-live": "polite" });
       this._shopTotal = el("div", { class: "sum" });
       this._shopClose = el(
         "button",
@@ -905,6 +907,7 @@
       this._branchesClose.setAttribute("aria-label", this._t("close"));
       this._shopClose.setAttribute("aria-label", this._t("close"));
       this._shopper.setAttribute("aria-label", this._t("shop"));
+      this._shop.setAttribute("aria-label", this._t("shop"));
       this._input.placeholder = this._t("search");
       this._input.setAttribute("aria-label", this._t("search"));
       this._searcher.setAttribute("aria-label", this._t("search"));
@@ -1003,8 +1006,8 @@
     // Shopping mode: the items to buy by aisle, each row one tick target.
     _openShop() {
       this._failed = false;
-      this._drawShop();
       if (!this._shop.open) this._shop.showModal();
+      this._drawShop();
       this._awake(true);
     }
 
@@ -1043,6 +1046,8 @@
       const view = this._view;
       const items = (view && view.items) || [];
       if (!view && this._shop.open) this._shop.close();
+      // Closed, it is drawn when it opens.
+      if (!this._shop.open) return;
       const toBuy = items.filter((item) => !item.done);
       this._shopCount.textContent = this._t("done_of", {
         done: items.length - toBuy.length,
@@ -1053,14 +1058,22 @@
       );
       this._shopFailed.textContent = this._failed ? this._t("failed") : "";
       this._shopNote.textContent = toBuy.length ? "" : this._t("all_done");
-      // The keyboard stays in place: a ticked row leaves, the next takes it.
+      // The keyboard stays on its item; when that row left (it was ticked),
+      // the row now in its place takes it.
       const rows = [...this._shopRows.querySelectorAll(".shoprow")];
-      const at = rows.indexOf(this.shadowRoot.activeElement);
+      const active = this.shadowRoot.activeElement;
+      const at = rows.indexOf(active);
+      const held = at >= 0 ? active.dataset.shop : null;
       const order = (view && view.aisles) || [];
       const aisles = new Map(order.map((aisle) => [aisle, []]));
       for (const item of toBuy) {
-        if (!aisles.has(item.aisle)) aisles.set(item.aisle, []);
-        aisles.get(item.aisle).push(item);
+        // An aisle this card has no words for (a newer Python side) is
+        // "other"; a view with no aisles has no headings.
+        const known =
+          item.aisle === undefined || TEXTS.en[`aisle_${item.aisle}`];
+        const aisle = known ? item.aisle : "other";
+        if (!aisles.has(aisle)) aisles.set(aisle, []);
+        aisles.get(aisle).push(item);
       }
       const drawn = [];
       for (const [aisle, group] of aisles) {
@@ -1080,7 +1093,11 @@
       this._shopRows.replaceChildren(...drawn);
       if (at >= 0) {
         const again = [...this._shopRows.querySelectorAll(".shoprow")];
-        (again[Math.min(at, again.length - 1)] || this._shopClose).focus();
+        (
+          again.find((row) => row.dataset.shop === held) ||
+          again[Math.min(at, again.length - 1)] ||
+          this._shopClose
+        ).focus();
       }
     }
 

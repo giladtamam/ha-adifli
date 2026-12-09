@@ -1005,6 +1005,117 @@ const TESTS = {
     check(!$($(plain, "dialog.shop"), ".aisle"), "no headings");
   },
 
+  async "the keyboard in shopping mode stays on its item, whatever arrives"() {
+    const hass = fakeHass("en");
+    const card = await mount(hass, SHOP_VIEW);
+    $(card, '[data-key="shop"]').click();
+    const dialog = $(card, "dialog.shop");
+    const focused = () => card.shadowRoot.activeElement.dataset.shop;
+    $(dialog, '[data-shop="a"]').focus();
+    // Someone adds bread at home: it comes in above the milk.
+    const more = copy(SHOP_VIEW);
+    more.items.push({ ...copy(SHOP_VIEW.items[0]), id: "e", name: "לחם", aisle: "bakery" });
+    hass.subscriptions[0].callback({ view: more });
+    check($$(dialog, ".shoprow").map((r) => r.dataset.shop).join() === "b,e,a,c", "bread before milk");
+    check(focused() === "a", "still on the milk, not on what took its place");
+    // The last row is bought while others remain: the new last row has it.
+    $(dialog, '[data-shop="c"]').focus();
+    const less = copy(more);
+    less.items[2].done = true;
+    hass.subscriptions[0].callback({ view: less });
+    check(focused() === "a", "on the row now last");
+  },
+
+  async "an aisle the card has no words for is Other, and Other is last"() {
+    const view = copy(SHOP_VIEW);
+    view.aisles = [...view.aisles, "garden"];
+    view.items[1].aisle = "garden";
+    view.items[0].aisle = "other";
+    const card = await mount(fakeHass("en"), view);
+    check($$(card, ".rows .row").length === 3, "the card still draws its rows");
+    $(card, '[data-key="shop"]').click();
+    const lines = $$($(card, "dialog.shop"), ".shoprows > *").map((node) =>
+      node.matches(".aisle") ? `# ${node.textContent}` : node.dataset.shop,
+    );
+    check(lines.join() === "# Cleaning and paper,c,# Other,a,b", lines.join());
+  },
+
+  async "shopping mode is named, its rows are checkboxes and its words read their way"() {
+    const hass = fakeHass("en");
+    const card = await mount(hass, SHOP_VIEW);
+    $(card, '[data-key="shop"]').click();
+    const dialog = $(card, "dialog.shop");
+    check(dialog.getAttribute("aria-label") === "Shopping mode", "the dialog's name");
+    check($(dialog, ".count").getAttribute("aria-live") === "polite", "the count is said");
+    check($(dialog, ".bar button").getAttribute("aria-label") === "Close", "the close button");
+    const milk = () => $(dialog, '[data-shop="a"]');
+    check(milk().getAttribute("role") === "checkbox" && milk().getAttribute("aria-checked") === "false", "a checkbox");
+    check(!milk().hasAttribute("aria-disabled"), "not busy");
+    hass.callService = () => new Promise(() => {});
+    milk().click();
+    check(milk().getAttribute("aria-disabled") === "true" && milk().matches(".busy"), "busy while it is sent");
+    // An English card on a Hebrew list: its own words read left to right.
+    check($(card, "ha-card").dir === "rtl", "a Hebrew list");
+    for (const part of [".aisle", ".count", ".failed"]) {
+      check(getComputedStyle($(dialog, part)).direction === "ltr", part);
+    }
+  },
+
+  async "a failure said in shopping mode is gone when it opens again"() {
+    const hass = fakeHass("en");
+    const card = await mount(hass, SHOP_VIEW);
+    $(card, '[data-key="shop"]').click();
+    const dialog = $(card, "dialog.shop");
+    hass.failService = true;
+    $(dialog, '[data-shop="a"]').click();
+    await wait();
+    check($(dialog, ".failed").textContent !== "", "said");
+    dialog.close();
+    $(card, '[data-key="shop"]').click();
+    check($(dialog, ".failed").textContent === "", "not said again");
+  },
+
+  async "without a wake lock shopping mode opens all the same, and a late lock is let go"() {
+    const real = Object.getOwnPropertyDescriptor(Navigator.prototype, "wakeLock");
+    try {
+      // A plain http Home Assistant: the browser has no wake lock.
+      Object.defineProperty(navigator, "wakeLock", { configurable: true, value: undefined });
+      const plain = await mount(fakeHass("en"), SHOP_VIEW);
+      $(plain, '[data-key="shop"]').click();
+      await wait();
+      check($(plain, "dialog.shop").open && $$($(plain, "dialog.shop"), ".shoprow").length === 3, "open, with its rows");
+      // The lock is given only after the dialog closed.
+      let give;
+      const late = { released: false, addEventListener() {}, release() { late.released = true; return Promise.resolve(); } };
+      let asked = 0;
+      Object.defineProperty(navigator, "wakeLock", {
+        configurable: true,
+        value: { request: () => { asked += 1; return new Promise((resolve) => { give = resolve; }); } },
+      });
+      const card = await mount(fakeHass("en"), SHOP_VIEW);
+      $(card, '[data-key="shop"]').click();
+      $(card, "dialog.shop").close();
+      $(card, "dialog.shop").dispatchEvent(new Event("close"));
+      give(late);
+      await wait();
+      check(late.released, "let go at once");
+      // Visible again while the lock is held: not asked a second time.
+      const held = { addEventListener() {}, release: () => Promise.resolve() };
+      asked = 0;
+      navigator.wakeLock.request = () => { asked += 1; return Promise.resolve(held); };
+      $(card, '[data-key="shop"]').click();
+      await wait();
+      document.dispatchEvent(new Event("visibilitychange"));
+      await wait();
+      check(asked === 1, `asked ${asked} times`);
+      $(card, "dialog.shop").close();
+      $(card, "dialog.shop").dispatchEvent(new Event("close"));
+    } finally {
+      delete navigator.wakeLock;
+      if (real) Object.defineProperty(Navigator.prototype, "wakeLock", real);
+    }
+  },
+
   async "the screen is kept awake only while shopping mode is open"() {
     const asked = [];
     const real = Object.getOwnPropertyDescriptor(Navigator.prototype, "wakeLock");

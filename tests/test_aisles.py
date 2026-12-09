@@ -79,3 +79,21 @@ def test_nothing_known_or_nothing_matching_is_other_and_other_is_last() -> None:
     assert aisle_for(name="", concept="  ") == "other"
     assert AISLES[-1] == "other"
     assert len(AISLES) == 11
+
+
+# ---- the port itself: what the copied cases do not pin ----
+
+
+def test_the_type_is_read_before_the_name() -> None:
+    assert aisle_for(name="חלב") == "dairy"
+    assert aisle_for(name="חלב", concept="במבה") == "snacks"
+
+
+def test_final_letters_case_and_word_breaks_are_as_in_the_app() -> None:
+    # "מלפפון" is a prefix of "מלפפונים" only with the final nun folded.
+    assert aisle_for(name="מלפפונים") == "produce"
+    assert aisle_for(name="MILK 3%") == "dairy"
+    # Digits, % and quotes end a word: the next one starts a new word.
+    assert aisle_for(name="1%חלב") == "dairy"
+    assert aisle_for(name='500"לחם') == "bakery"
+    assert aisle_for(name="אבקה(כביסה)") == "household"
