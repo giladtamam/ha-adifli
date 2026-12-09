@@ -1062,6 +1062,17 @@ const TESTS = {
     hass.subscriptions[0].callback({ view: { ...copy(view), regulars: [view.regulars[1]] } });
     check(card.shadowRoot.activeElement === $(card, "input"), "on the search field");
     check($$(card, ".regulars .chip").length === 1, "one chip left");
+    // After a tap the field is left alone: focusing it opens the phone's keyboard.
+    const tapped = await mount(fakeHass("en"), view);
+    tapped._byKeys = () => false;
+    $(tapped, ".regulars .chip").focus();
+    $(tapped, ".regulars .chip").click();
+    await wait();
+    tapped.hass.subscriptions[0].callback({ view: { ...copy(view), regulars: [view.regulars[1]] } });
+    check(tapped.shadowRoot.activeElement !== $(tapped, "input"), "not on the field after a tap");
+    const asked = [];
+    const byKeys = customElements.get("adifli-list-card").prototype._byKeys;
+    check(byKeys({ matches: (rule) => asked.push(rule) > 0 }) && asked[0] === ":focus-visible", "by :focus-visible");
   },
 
   async "a regular answered after another list was set leaves that list's add alone"() {

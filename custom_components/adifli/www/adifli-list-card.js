@@ -1235,6 +1235,9 @@
         this.shadowRoot.activeElement &&
         this._regulars.contains(this.shadowRoot.activeElement) &&
         this.shadowRoot.activeElement.dataset.key;
+      // Only someone on the keyboard is moved to the field: after a tap it
+      // would open the phone's keyboard.
+      const keys = held && this._byKeys(this.shadowRoot.activeElement);
       this._regulars.replaceChildren(
         ...regulars.map((regular) =>
           el("button", {
@@ -1248,13 +1251,19 @@
         ),
       );
       if (held) {
-        // The chip that was tapped is on the list now and left: the
-        // keyboard goes to the search field, not to the page.
+        // The chosen chip is on the list now and left: the keyboard's
+        // focus goes to the search field, not to the page.
         const again = [...this._regulars.children].find(
           (chip) => chip.dataset.key === held,
         );
-        (again || this._input).focus();
+        if (again) again.focus();
+        else if (keys) this._input.focus();
       }
+    }
+
+    // Whether the element has the focus by the keyboard, not by a tap.
+    _byKeys(element) {
+      return element.matches(":focus-visible");
     }
 
     _addRegular(regular, key) {
