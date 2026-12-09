@@ -179,6 +179,7 @@ async def test_the_view_has_the_rows_with_prices_and_the_totals(
         "of": 3,
         "cheaper": {"chain": "רמי לוי", "saving": "1.75"},
         "aisles": list(AISLES),
+        "regulars": [],
         # The same two items at both: the second row is the chip's branch,
         # 24.85 less 1.75.
         "branches": [
@@ -1391,6 +1392,218 @@ async def test_only_the_last_300_picks_are_kept_and_they_leave_with_the_entry(
     await hass.config_entries.async_remove(entry.entry_id)
     await hass.async_block_till_done()
     assert key not in hass_storage
+
+
+# ---- regulars ----
+
+
+def bought(hass_storage, entry) -> dict:
+    return hass_storage[f"{DOMAIN}.{entry.entry_id}.habits"]["data"]["bought"]
+
+
+def with_done(*done: str, without: tuple[str, ...] = ()) -> list[dict]:
+    """The fixture's items, these ticked and those not on the list."""
+    return [
+        {**item, "done": item["done"] or item["id"] in done}
+        for item in items()
+        if item["id"] not in without
+    ]
+
+
+async def test_an_item_ticked_between_two_polls_is_a_regular_once_it_is_off_the_list(
+    hass: HomeAssistant, api, entry, hass_ws_client, hass_storage, freezer
+) -> None:
+    await setup(hass, entry)
+    client = await hass_ws_client(hass)
+    assert (await subscribed(client))["regulars"] == []
+
+    adifli_has(api, with_done(MILK))
+    await tick(hass, freezer)
+
+    counted = bought(hass_storage, entry)
+    assert list(counted) == [MILK_PRODUCT]
+    assert counted[MILK_PRODUCT]["count"] == 1
+    assert counted[MILK_PRODUCT]["product"] == {
+        "id": MILK_PRODUCT,
+        "nameHe": "חלב 3% 1 ליטר",
+        "brand": None,
+        "size": None,
+        "imageUrl": None,
+        "pricingUnit": "each",
+    }
+    # Just bought and still on the list: not offered.
+    assert (await client.receive_json())["event"]["view"]["regulars"] == []
+
+    # The bought items are cleared: now it is.
+    adifli_has(api, with_done(without=(MILK, CANDLES)))
+    await tick(hass, freezer)
+    # (A new connection: the test's clock jumps past the old one's heartbeat.)
+    assert (await subscribed(await hass_ws_client(hass)))["regulars"] == [
+        {"id": MILK_PRODUCT, "name": "חלב 3% 1 ליטר"}
+    ]
+    # The candles were ticked when first seen: nobody saw them bought.
+    assert list(bought(hass_storage, entry)) == [MILK_PRODUCT]
+
+
+async def test_a_key_counts_once_a_day_and_again_the_next_day(
+    hass: HomeAssistant, api, entry, hass_storage, freezer
+) -> None:
+    await setup(hass, entry)
+    for done in ((MILK,), (), (MILK,)):
+        # Ticked, a mis-tap undone, ticked again.
+        adifli_has(api, with_done(*done))
+        await tick(hass, freezer)
+    assert bought(hass_storage, entry)[MILK_PRODUCT]["count"] == 1
+
+    adifli_has(api, with_done())
+    await tick(hass, freezer)
+    adifli_has(api, with_done(MILK))
+    await tick(hass, freezer, days=1)
+
+    assert bought(hass_storage, entry)[MILK_PRODUCT]["count"] == 2
+
+
+async def test_words_are_counted_by_their_plain_form_and_offered_as_last_written(
+    hass: HomeAssistant, api, entry, hass_ws_client, hass_storage, freezer
+) -> None:
+    adifli_has(api, [free_text(NEW_ITEM, "מלפפון")])
+    await setup(hass, entry)
+    adifli_has(api, [free_text(NEW_ITEM, "מלפפון", done=True)])
+    await tick(hass, freezer)
+    later = "d4000000-0000-4000-8000-000000000001"
+    adifli_has(api, [free_text(later, "Tahini")])
+    await tick(hass, freezer)
+    adifli_has(api, [free_text(later, "Tahini", done=True)])
+    await tick(hass, freezer)
+
+    assert list(bought(hass_storage, entry)) == ["text:מלפפונ", "text:tahini"]
+    adifli_has(api, [])
+    await tick(hass, freezer)
+    shown = await subscribed(await hass_ws_client(hass))
+    # The same count: the later one first.
+    assert shown["regulars"] == [
+        {"id": None, "name": "Tahini"},
+        {"id": None, "name": "מלפפון"},
+    ]
+
+
+async def test_the_first_poll_after_a_failed_one_only_sets_the_baseline(
+    hass: HomeAssistant, api, entry, hass_storage, freezer
+) -> None:
+    await setup(hass, entry)
+    api.clear_requests()
+    api.get(LIST_URL, status=500)
+    api.get(PRICES_URL, json=fixture("prices"))
+    await tick(hass, freezer)
+    # Ticked while Adifli could not be read: when, and by which poll, is
+    # not known.
+    adifli_has(api, with_done(MILK))
+    await tick(hass, freezer)
+    assert f"{DOMAIN}.{entry.entry_id}.habits" not in hass_storage
+
+    adifli_has(api, with_done(MILK, TOMATOES))
+    await tick(hass, freezer)
+    assert list(bought(hass_storage, entry)) == [TOMATOES_PRODUCT]
+    assert (
+        bought(hass_storage, entry)[TOMATOES_PRODUCT]["product"]["pricingUnit"] == "kg"
+    )
+
+
+async def test_a_product_no_price_read_named_is_not_counted_and_a_picture_is_kept(
+    hass: HomeAssistant, api, entry, hass_storage, freezer
+) -> None:
+    api.clear_requests()
+    api.get(LIST_URL, json=fixture("list"))
+    api.get(PRICES_URL, status=503)
+    await setup(hass, entry)
+    api.clear_requests()
+    api.get(LIST_URL, json={**fixture("list"), "items": with_done(MILK)})
+    api.get(PRICES_URL, status=503)
+    await tick(hass, freezer)
+    # Its id would stand in for the name on a chip.
+    assert f"{DOMAIN}.{entry.entry_id}.habits" not in hass_storage
+
+    adifli_has(api, with_done(MILK))
+    await tick(hass, freezer, minutes=20)
+    with patch.object(entry.runtime_data.images, "of", return_value=PICTURE):
+        adifli_has(api, with_done(MILK, TOMATOES))
+        await tick(hass, freezer)
+    assert (
+        bought(hass_storage, entry)[TOMATOES_PRODUCT]["product"]["imageUrl"] == PICTURE
+    )
+
+
+def regular(number: int, count: int) -> dict:
+    return {
+        "count": count,
+        "day": "2026-12-01",
+        "at": f"2026-12-01T10:{number:02d}:00+00:00",
+        "name": f"מוצר {number}",
+    }
+
+
+async def test_the_regulars_are_the_8_bought_most_and_of_equals_the_latest(
+    hass: HomeAssistant, api, entry, hass_ws_client, hass_storage
+) -> None:
+    counts = [1, 5, 1, 3, 1, 1, 9, 1, 1, 2]
+    hass_storage[f"{DOMAIN}.{entry.entry_id}.habits"] = {
+        "version": 1,
+        "data": {
+            "picks": {},
+            "bought": {
+                f"text:מוצר {number}": regular(number, count)
+                for number, count in enumerate(counts)
+            },
+        },
+    }
+    adifli_has(api, [free_text(NEW_ITEM, "מוצר 1")])
+    await setup(hass, entry)
+
+    shown = await subscribed(await hass_ws_client(hass))
+
+    # Not 1: it is on the list. Then by count, and the ones bought once from
+    # the latest back.
+    assert [chip["name"] for chip in shown["regulars"]] == [
+        f"מוצר {number}" for number in (6, 3, 9, 8, 7, 5, 4, 2)
+    ]
+
+
+async def test_a_regular_product_is_added_with_no_search_and_300_keys_are_kept(
+    hass: HomeAssistant, api, entry, hass_ws_client, hass_storage, freezer
+) -> None:
+    kept = {f"text:מוצר {number}": regular(number % 60, 1) for number in range(299)}
+    kept[CUCUMBERS] = {
+        **regular(0, 4),
+        "product": suggestion(CUCUMBERS, "מלפפונים", imageUrl=PICTURE),
+    }
+    del kept[CUCUMBERS]["name"]
+    hass_storage[f"{DOMAIN}.{entry.entry_id}.habits"] = {
+        "version": 1,
+        "data": {"picks": {}, "bought": kept},
+    }
+    await setup(hass, entry)
+    client = await hass_ws_client(hass)
+    assert (await subscribed(client))["regulars"][0] == {
+        "id": CUCUMBERS,
+        "name": "מלפפונים",
+    }
+
+    api.post(ITEMS_URL, json={**items()[1], "id": NEW_ITEM})
+    assert (await ask(client, "adifli/add", product_id=CUCUMBERS))["success"]
+    assert writes(api)[0] == (
+        "POST",
+        ITEMS_URL,
+        {"exactProductId": CUCUMBERS, "estimatedWeightKg": "1"},
+    )
+    assert not searches(api)
+
+    # One more key: the least recently bought leaves.
+    adifli_has(api, with_done(MILK))
+    await tick(hass, freezer)
+    now = bought(hass_storage, entry)
+    assert len(now) == 300
+    assert "text:מוצר 0" not in now
+    assert list(now)[-1] == MILK_PRODUCT
 
 
 def test_the_card_is_one_file_of_a_readable_length() -> None:

@@ -875,6 +875,13 @@ is ticked most often and is not on the list now. A tap adds it.
 - README: what was bought is counted in a file on the Home Assistant disk
   and goes nowhere else.
 
+**As built (9 Dec 2026):** as above, with one change: an item that is on
+the list ticked is not offered either. What was just bought would
+otherwise show up as a chip the moment it is ticked; it is offered once the
+bought items are cleared. A product whose name no price read gave is not
+counted (its id would be the chip's text). The view carries `regulars` as
+`[{id | null, name}]`.
+
 ### Ticket 311 (Adifli repo): what a Home Assistant session may also call
 
 Written as `.scratch/israel-grocery-shopper/issues/311-home-assistant-card.md`
