@@ -33,12 +33,13 @@
         "mdi:check": "✓", "mdi:circle-outline": "○", "mdi:check-circle": "●",
         "mdi:magnify": "⌕", "mdi:close": "✕", "mdi:chevron-down": "▾",
         "mdi:chevron-up": "▴", "mdi:basket-outline": "🧺", "mdi:pencil-outline": "✎",
-        "mdi:image-search-outline": "⌕" };
+        "mdi:image-search-outline": "⌕", "mdi:bell-outline": "♤", "mdi:bell": "♠" };
       customElements.define("ha-icon", class extends HTMLElement {
         connectedCallback() { this.textContent = GLYPHS[this.getAttribute("icon")] || "?"; }
       });
     </script>
-    <script src="../../custom_components/adifli/www/adifli-list-card.js"></script>
-    <script src="harness.js"></script>
+    <!-- Modules run in this order, after the page is read. -->
+    <script type="module" src="../../custom_components/adifli/www/adifli-list-card.js"></script>
+    <script type="module" src="harness.js"></script>
   </body>
 </html>

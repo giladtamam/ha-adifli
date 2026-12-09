@@ -29,8 +29,11 @@ from .const import CONF_HOUSEHOLD_ID, CONF_LIST_ID, CONF_LISTS, DOMAIN
 from .coordinator import AdifliCoordinator, ListState, failure, matched_item
 from .images import picture
 
+WWW = Path(__file__).parent / "www"
 CARD_URL = f"/{DOMAIN}/adifli-list-card.js"
-CARD_FILE = Path(__file__).parent / "www" / "adifli-list-card.js"
+CARD_FILE = WWW / "adifli-list-card.js"
+# The card and the modules it imports by a link next to its own.
+CARD_FILES = sorted(WWW.glob("*.js"))
 VERSION = json.loads((Path(__file__).parent / "manifest.json").read_text("utf-8"))[
     "version"
 ]
@@ -42,7 +45,10 @@ SEARCH_MAX = 120
 async def async_setup_card(hass: HomeAssistant) -> None:
     """Serve the card and make every dashboard load it."""
     await hass.http.async_register_static_paths(
-        [StaticPathConfig(CARD_URL, str(CARD_FILE), cache_headers=False)]
+        [
+            StaticPathConfig(f"/{DOMAIN}/{file.name}", str(file), cache_headers=False)
+            for file in CARD_FILES
+        ]
     )
     for command in (subscribe, search, add, amount):
         websocket_api.async_register_command(hass, command)

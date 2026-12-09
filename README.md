@@ -139,7 +139,9 @@ uv pip install --python .venv/bin/python -r requirements_test.txt
 tests/card/run.sh   # the card, in headless Chrome
 ```
 
-`tests/card/harness.html?shot=he-dark-1-360` draws the card with made-up
-data (language, theme, search results open, width) for a look by eye.
+The card is two modules, which a browser does not load from `file://`. For
+a look by eye, run `python3 -m http.server 8000` in the repository and open
+`http://127.0.0.1:8000/tests/card/harness.html?shot=he-dark-1-360`: the card
+with made-up data (language, theme, search results open, width).
 
 The plan is in [docs/plan.md](docs/plan.md).
