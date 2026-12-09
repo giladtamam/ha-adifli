@@ -41,6 +41,7 @@ from .const import (
     CONF_LISTS,
     DOMAIN,
 )
+from .coordinator import matched_item
 
 CODE_SCHEMA = vol.Schema({vol.Required(CONF_CODE): str})
 
@@ -337,24 +338,8 @@ class PickProductsFlow(OptionsFlow):
         coordinator = self._coordinator
         if coordinator is None:
             return self.async_abort(reason="not_loaded")
-        state = coordinator.data.get(self._chosen["list_id"])
-        my_branch = state.pricing["myBranch"] if state and state.pricing else None
-        # Only what My Branch sells, while its prices are current.
-        branch_id = (
-            my_branch["branch"]["id"]
-            if my_branch and my_branch["status"] == "current"
-            else None
-        )
         try:
-            try:
-                products = await coordinator.client.resolve(text, branch_id)
-            except (AuthExpired, NotFound, Unavailable, RateLimited):
-                raise
-            except AdifliError:
-                # A branch the catalog no longer knows: search all of it.
-                if branch_id is None:
-                    raise
-                products = await coordinator.client.resolve(text, None)
+            products = await coordinator.search(self._chosen["list_id"], text)
         except AuthExpired:
             return self._reconnect()
         except AdifliError as error:
@@ -413,21 +398,9 @@ class PickProductsFlow(OptionsFlow):
         product = self._products.get((user_input or {}).get("product", ""))
         if product is None:
             return self._product_form({})
-        by_weight = product["pricingUnit"] == "kg"
 
         async def matched(old: dict[str, Any]) -> dict[str, Any]:
-            return {
-                "exactProductId": product["id"],
-                # A product by weight has a weight, any other a quantity.
-                **(
-                    {"estimatedWeightKg": old["estimatedWeightKg"] or "1"}
-                    if by_weight
-                    else {"quantity": old["quantity"]}
-                    if old["quantity"]
-                    else {}
-                ),
-                **({"notes": old["notes"]} if old["notes"] else {}),
-            }
+            return matched_item(product, old)
 
         coordinator = self._coordinator
         if coordinator is None:

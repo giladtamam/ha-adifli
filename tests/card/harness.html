@@ -1,0 +1,44 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>adifli-list-card harness</title>
+    <style>
+      body { margin: 0; padding: 12px; font-family: Roboto, Arial, sans-serif;
+        background: var(--primary-background-color); }
+      body.light { --primary-background-color: #fafafa; --card-background-color: #fff;
+        --primary-text-color: #212121; --secondary-text-color: #727272;
+        --divider-color: #e0e0e0; --secondary-background-color: #eef0f2;
+        --primary-color: #03a9f4; --success-color: #2e7d32; }
+      body.dark { --primary-background-color: #111; --card-background-color: #1c1c1c;
+        --primary-text-color: #e1e1e1; --secondary-text-color: #9b9b9b;
+        --divider-color: #333; --secondary-background-color: #2a2a2a;
+        --primary-color: #03a9f4; --success-color: #66bb6a; }
+      #result { white-space: pre-wrap; font: 13px monospace; }
+    </style>
+  </head>
+  <body class="light">
+    <div id="stage"></div>
+    <pre id="result">RUNNING</pre>
+    <script>
+      // Stand-ins for the two Home Assistant elements the card uses.
+      customElements.define("ha-card", class extends HTMLElement {
+        connectedCallback() {
+          this.style.cssText = "display:block;background:var(--card-background-color);" +
+            "border-radius:12px;border:1px solid var(--divider-color)";
+        }
+      });
+      const GLYPHS = { "mdi:plus": "+", "mdi:minus": "−", "mdi:trash-can-outline": "🗑",
+        "mdi:check": "✓", "mdi:circle-outline": "○", "mdi:check-circle": "●",
+        "mdi:magnify": "⌕", "mdi:close": "✕", "mdi:chevron-down": "▾",
+        "mdi:chevron-up": "▴", "mdi:basket-outline": "🧺", "mdi:pencil-outline": "✎",
+        "mdi:image-search-outline": "⌕" };
+      customElements.define("ha-icon", class extends HTMLElement {
+        connectedCallback() { this.textContent = GLYPHS[this.getAttribute("icon")] || "?"; }
+      });
+    </script>
+    <script src="../../custom_components/adifli/www/adifli-list-card.js"></script>
+    <script src="harness.js"></script>
+  </body>
+</html>

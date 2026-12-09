@@ -13,6 +13,28 @@ a free-text item of the new name, in the same place and with the same
 amount, notes and tick. A renamed catalog product loses its price until you
 match it again in the app.
 
+## The card
+
+<img src="docs/images/card.png" width="360" alt="The Adifli list card">
+
+A dashboard card with the list, the picture and price of each product, and
+the total at your branch. Edit a dashboard → **Add card** → search for
+**Adifli list** → choose the list.
+
+- **Add a product:** type, and the products follow a moment after you stop
+  (or press Enter). A tap on a product adds it with its price. The last row
+  adds the words as you typed them, as an item without a price (1 or 2
+  letters are not searched, only added as typed).
+- **Pick the product of a typed item:** an item added as words, by voice or
+  in the app, has no picture and no price. Tap the dashed box at its start,
+  then the product: it takes the item's place, with its amount and notes.
+- **Amount:** − and + on each row; at 1 the − removes the item.
+- **Bought:** tick an item to move it under "Bought"; "Clear" removes them.
+
+The search shows no prices: Adifli prices a product once it is on the list.
+The card is loaded with the integration; there is nothing to add under
+Resources. After an update of the integration, refresh the browser once.
+
 ## Prices for items you add
 
 The **Items without a price** sensor counts the items that still need their
@@ -99,6 +121,10 @@ then asks for a new code.
 uv venv --python 3.13 .venv
 uv pip install --python .venv/bin/python -r requirements_test.txt
 .venv/bin/python -m pytest
+tests/card/run.sh   # the card, in headless Chrome
 ```
+
+`tests/card/harness.html?shot=he-dark-1-360` draws the card with made-up
+data (language, theme, search results open, width) for a look by eye.
 
 The plan is in [docs/plan.md](docs/plan.md).
