@@ -20,6 +20,7 @@ from pytest_homeassistant_custom_component.test_util.aiohttp import (
 )
 
 from custom_components.adifli import images
+from custom_components.adifli.aisles import AISLES
 from custom_components.adifli.card import CARD_FILE, CARD_URL, VERSION, view
 from custom_components.adifli.const import DOMAIN, SEARCHES_A_MINUTE
 from custom_components.adifli.coordinator import ListState
@@ -177,6 +178,7 @@ async def test_the_view_has_the_rows_with_prices_and_the_totals(
         "priced": 2,
         "of": 3,
         "cheaper": {"chain": "רמי לוי", "saving": "1.75"},
+        "aisles": list(AISLES),
         # The same two items at both: the second row is the chip's branch,
         # 24.85 less 1.75.
         "branches": [
@@ -206,6 +208,7 @@ async def test_the_view_has_the_rows_with_prices_and_the_totals(
         "done": False,
         "amount": 2,
         "by_weight": False,
+        "aisle": "dairy",
         "product": True,
         "image": None,
         "total": "13.00",
@@ -232,6 +235,13 @@ async def test_the_view_has_the_rows_with_prices_and_the_totals(
     }
     assert rows[TOMATOES]["cheaper"] is None
     assert rows[CANDLES]["cheaper"] is None
+    # Each by its name: the product's, or the words of a free-text item.
+    assert [rows[item]["aisle"] for item in (TOMATOES, CANDLES, COFFEE)] == [
+        "produce",
+        "household",
+        "pantry",
+    ]
+    assert shown["aisles"][0] == "produce" and shown["aisles"][-1] == "other"
 
 
 def test_a_ticked_item_shows_no_price_even_when_adifli_prices_it() -> None:
