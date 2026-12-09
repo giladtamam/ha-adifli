@@ -9,15 +9,26 @@ from __future__ import annotations
 
 from typing import Any
 
-from aiohttp import ClientError, ClientSession, ClientTimeout
+from aiohttp import ClientError, ClientResponse, ClientSession, ClientTimeout
 
 from .const import API_URL
 
 _TIMEOUT = ClientTimeout(total=30)
 
 
+# The refusal of a server that does not open a route to Home Assistant.
+NOT_FOR_HOME_ASSISTANT = "home_assistant_forbidden"
+
+
 class AdifliError(Exception):
     """The API could not be reached or refused the request."""
+
+    # The `error` in the body of a refusal, when it named one.
+    code: str | None = None
+
+
+class Forbidden(AdifliError):
+    """403: this session may not do that; `code` says which refusal it is."""
 
 
 class AuthExpired(AdifliError):
@@ -38,6 +49,16 @@ class NotFound(AdifliError):
 
 class Unavailable(AdifliError):
     """A network failure or a 5xx answer."""
+
+
+async def _code(response: ClientResponse) -> str | None:
+    """The `error` a refusal's body names; None for a body that names none."""
+    try:
+        body = await response.json(content_type=None)
+    except (ClientError, TimeoutError, ValueError):
+        return None
+    code = body.get("error") if isinstance(body, dict) else None
+    return code if isinstance(code, str) else None
 
 
 class AdifliClient:
@@ -64,7 +85,10 @@ class AdifliClient:
                 if response.status == 404:
                     raise NotFound(path)
                 if response.status >= 400:
-                    raise AdifliError(f"{response.status} from {path}")
+                    refusal = Forbidden if response.status == 403 else AdifliError
+                    error = refusal(f"{response.status} from {path}")
+                    error.code = await _code(response)
+                    raise error
                 if response.status == 204:
                     return None
                 return await response.json()

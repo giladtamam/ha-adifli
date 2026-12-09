@@ -17,9 +17,11 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from homeassistant.util import dt as dt_util
 
 from .api import (
+    NOT_FOR_HOME_ASSISTANT,
     AdifliClient,
     AdifliError,
     AuthExpired,
+    Forbidden,
     NotFound,
     RateLimited,
     Unavailable,
@@ -43,6 +45,8 @@ if TYPE_CHECKING:
 _LOGGER = logging.getLogger(__name__)
 
 FOUND_KEPT = 200
+# A server that does not open a feature to Home Assistant is asked again then.
+CLOSED_FOR = timedelta(hours=24)
 MINUTE = timedelta(minutes=1)
 
 
@@ -139,6 +143,23 @@ class AdifliCoordinator(DataUpdateCoordinator[dict[str, ListState | None]]):
         # the unit and the picture of what was tapped.
         self.found: dict[str, dict[str, Any]] = {}
         self._searched_at: deque[datetime] = deque(maxlen=SEARCHES_A_MINUTE)
+        # When the server said a feature is not for Home Assistant: prices,
+        # suggestions, pictures, alerts. In memory: a reload asks again.
+        self._closed_at: dict[str, datetime] = {}
+
+    def allows(self, feature: str) -> bool:
+        """Whether the server may be asked for this feature now."""
+        closed = self._closed_at.get(feature)
+        return closed is None or dt_util.utcnow() - closed >= CLOSED_FOR
+
+    def closes(self, feature: str, error: AdifliError) -> bool:
+        """Whether this error is the server not opening the feature to Home
+        Assistant; if so it is not asked again for a day. Any other refusal,
+        a 429 and a 5xx close nothing."""
+        if isinstance(error, Forbidden) and error.code == NOT_FOR_HOME_ASSISTANT:
+            self._closed_at[feature] = dt_util.utcnow()
+            return True
+        return False
 
     def price_reads(self, list_id: str) -> int:
         """How many price reads of the list succeeded so far."""
