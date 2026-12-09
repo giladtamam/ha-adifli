@@ -1,4 +1,4 @@
-// adifli-list-card 0.6.2
+// adifli-list-card 0.6.3
 // One Adifli list with pictures and prices, a catalog search, and amounts.
 // A plain custom element: no build, no library. See docs/plan.md, v0.5.
 (() => {
@@ -1308,6 +1308,18 @@
       }
       const picking = this._picking;
       const busy = Boolean(this._adding);
+      // Products that read the same (the chains' feeds cut names short) are
+      // told apart by the barcode printed on the package.
+      const said = (product) =>
+        [product.name, product.brand, product.size].join("\n");
+      const times = new Map();
+      for (const product of this._results || []) {
+        times.set(said(product), (times.get(said(product)) || 0) + 1);
+      }
+      const barcode = (product) => {
+        const digits = /^gtin:(\d+):/.exec(product.id);
+        return times.get(said(product)) > 1 && digits ? digits[1] : null;
+      };
       const rows = (this._results || []).map((product) =>
         el(
           "button",
@@ -1326,7 +1338,9 @@
             el("div", { class: "name", text: product.name }),
             el("div", {
               class: "sub",
-              text: [product.brand, product.size].filter(Boolean).join(" · "),
+              text: [product.brand, product.size, barcode(product)]
+                .filter(Boolean)
+                .join(" · "),
             }),
           ),
           el(

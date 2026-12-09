@@ -1049,6 +1049,29 @@ const TESTS = {
     check(chips().length === 1 && chips()[0].textContent === "נרות שבת", "the view decides");
   },
 
+  async "products that read the same are told apart by their barcode"() {
+    const hass = fakeHass("en");
+    const same = (id, size = null) => ({
+      id, name: "נוזל ומרכך כביסה כבי", brand: null, size, image: null, by_weight: false, on_list: false,
+    });
+    hass.answers["adifli/search"] = () => ({
+      products: [
+        same("gtin:7290020228055:each"),
+        same("gtin:7290020228062:each"),
+        same("gtin:7290020228086:each", "3 ליטר"),
+        same("source:x:y:z:each"),
+        { ...same("gtin:7290000000008:each"), name: "חלב" },
+      ],
+    });
+    const card = await mount(hass);
+    await search(card, "נוזל כביסה");
+    const subs = $$(card, ".results .result .sub").map((sub) => sub.textContent);
+    check(subs[0] === "7290020228055" && subs[1] === "7290020228062", subs.join("|"));
+    check(subs[2] === "3 ליטר", "a size already tells it apart");
+    check(subs[3] === "", "no barcode to show");
+    check(subs[4] === "", "a name of its own needs none");
+  },
+
   async "a tapped regular that left gives the keyboard to the search field"() {
     const view = copy(VIEW);
     view.regulars = [{ id: "p7", name: "קוטג'" }, { id: null, name: "נרות" }];
