@@ -440,9 +440,13 @@ import { STYLE, TEXTS } from "./adifli-list-card-texts.js?v=0.7.0";
     _search(text, quiet = false) {
       clearTimeout(this._typing);
       if (!text) return;
+      // Enter on products the typing's suggestions gave: the full search,
+      // which understands loose words, has more to find.
+      const more = !quiet && !this._searching && this._partial;
       if (
         text === this._searched &&
         !this._short &&
+        !more &&
         (this._searching || this._results !== null)
       ) {
         // Enter on words the typing already searched: no second search,
@@ -467,11 +471,18 @@ import { STYLE, TEXTS } from "./adifli-list-card-texts.js?v=0.7.0";
       this._searched = text;
       this._quiet = quiet;
       this._drawResults();
-      this._send("adifli/search", { text }).then(
+      this._partial = false;
+      this._send("adifli/search", quiet ? { text, typing: true } : { text }).then(
         (answer) => {
           if (serial !== this._serial) return;
           this._searching = false;
           this._results = answer.products;
+          this._partial = answer.full === false;
+          // Enter came while the suggestions were on their way.
+          if (this._partial && !this._quiet) {
+            this._search(text);
+            return;
+          }
           this._drawResults();
           this._price();
         },

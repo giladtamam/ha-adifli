@@ -221,6 +221,31 @@ class AdifliCoordinator(DataUpdateCoordinator[dict[str, ListState | None]]):
             if branch_id is None:
                 raise
             products = await self.client.resolve(text, None)
+        return self._remember(products)
+
+    async def suggest(self, list_id: str, text: str) -> list[dict[str, Any]] | None:
+        """Products for words still being typed, from the suggestions: half
+        a word never reaches the search's paid fallback. None from a server
+        that keeps them closed: the search answers then, as before."""
+        if not self.allows("suggestions"):
+            return None
+        branch_id = self.my_branch(list_id)
+        try:
+            products = await self.client.suggestions(text, branch_id)
+        except (AuthExpired, NotFound, Unavailable, RateLimited):
+            raise
+        except AdifliError as error:
+            # Not through `search`: its second try would hide this answer.
+            if self.closes("suggestions", error):
+                return None
+            # A branch the catalog no longer knows: all of it.
+            if branch_id is None:
+                raise
+            products = await self.client.suggestions(text, None)
+        return self._remember(products)
+
+    def _remember(self, products: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Keep what was found: an add knows what was tapped."""
         for product in products:
             self.found.pop(product["id"], None)
             self.found[product["id"]] = product

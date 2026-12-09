@@ -269,6 +269,8 @@ def subscribe(
         vol.Required("type"): "adifli/search",
         vol.Required("entity_id"): cv.entity_id,
         vol.Required("text"): str,
+        # Asked by the typing, not by Enter.
+        vol.Optional("typing"): bool,
     }
 )
 @websocket_api.async_response
@@ -289,7 +291,13 @@ async def search(
     if not coordinator.may_search():
         raise HomeAssistantError(translation_domain=DOMAIN, translation_key="slow_down")
     try:
-        products = await coordinator.search(list_id, text)
+        products = (
+            await coordinator.suggest(list_id, text) if msg.get("typing") else None
+        )
+        # The full search: for Enter, and for a server without suggestions.
+        full = products is None
+        if full:
+            products = await coordinator.search(list_id, text)
     except AuthExpired as error:
         coordinator.config_entry.async_start_reauth(hass)
         raise HomeAssistantError(
@@ -317,7 +325,9 @@ async def search(
                     "on_list": product["id"] in to_buy,
                 }
                 for product in products
-            ]
+            ],
+            # False: Enter on the same words has more to find.
+            "full": full,
         },
     )
 

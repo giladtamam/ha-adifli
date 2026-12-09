@@ -26,6 +26,7 @@ from .test_card import (
     COTTAGE,
     CUCUMBERS,
     MILK_PRODUCT,
+    PICTURE,
     RESOLVE_URL,
     ask,
     found,
@@ -33,6 +34,8 @@ from .test_card import (
 )
 
 PRICED_URL = f"{API_URL}/v1/lists/prices"
+SUGGESTIONS_URL = f"{API_URL}/v1/catalog/suggestions"
+MY_BRANCH = "osher-ad-segula"
 
 NOT_FOR_HA = {"error": "home_assistant_forbidden"}
 
@@ -414,3 +417,178 @@ async def test_a_user_who_may_only_look_gets_no_prices_of_products(
 
     assert answer["error"]["code"] == "unauthorized"
     assert not price_reads(api)
+
+
+# ---- typing: the suggestions ----
+
+
+def suggestion_reads(api) -> list[dict]:
+    """The query of each suggestions read."""
+    return [
+        dict(call[1].query)
+        for call in api.mock_calls
+        if str(call[1]).startswith(SUGGESTIONS_URL)
+    ]
+
+
+def searches(api) -> list[dict]:
+    return [call[2] for call in api.mock_calls if str(call[1]) == RESOLVE_URL]
+
+
+def suggestions_answer(api, text: str, branch: str | None = MY_BRANCH, **answer):
+    api.get(
+        SUGGESTIONS_URL,
+        params={"q": text, **({"branchId": branch} if branch else {})},
+        **answer,
+    )
+
+
+async def test_typing_asks_the_suggestions_of_my_branch_and_not_the_search(
+    hass: HomeAssistant, api, entry, hass_ws_client
+) -> None:
+    await setup(hass, entry)
+    client = await hass_ws_client(hass)
+    suggestions_answer(
+        api,
+        "קוטג",
+        json={"products": [suggestion(COTTAGE, "קוטג' 5%", imageUrl=PICTURE)]},
+    )
+    api.post(RESOLVE_URL, json=found(suggestion(CUCUMBERS, "מלפפונים")))
+
+    typed = await ask(client, "adifli/search", text=" קוטג ", typing=True)
+
+    assert suggestion_reads(api) == [{"q": "קוטג", "branchId": MY_BRANCH}]
+    assert not searches(api)
+    assert typed["result"] == {
+        "products": [
+            {
+                "id": COTTAGE,
+                "name": "קוטג' 5%",
+                "brand": None,
+                "size": None,
+                "image": PICTURE,
+                "by_weight": False,
+                "on_list": False,
+            }
+        ],
+        # Enter on these words still has the full search to ask.
+        "full": False,
+    }
+    # What the typing found can be tapped.
+    assert COTTAGE in entry.runtime_data.found
+
+    entered = await ask(client, "adifli/search", text="קוטג")
+
+    assert len(suggestion_reads(api)) == 1
+    assert searches(api) == [{"text": "קוטג", "branchId": MY_BRANCH}]
+    assert entered["result"]["full"] is True
+    assert entered["result"]["products"][0]["id"] == CUCUMBERS
+
+
+async def test_typing_on_a_server_without_suggestions_searches_as_before(
+    hass: HomeAssistant, api, entry, hass_ws_client, freezer: FrozenDateTimeFactory
+) -> None:
+    await setup(hass, entry)
+    client = await hass_ws_client(hass)
+    suggestions_answer(api, "קוטג", status=403, json=NOT_FOR_HA)
+    api.post(RESOLVE_URL, json=found(suggestion(COTTAGE, "קוטג' 5%")))
+
+    for _ in range(2):
+        typed = await ask(client, "adifli/search", text="קוטג", typing=True)
+        # As v0.6: the search answered, in the same question.
+        assert typed["result"]["products"][0]["id"] == COTTAGE
+        assert typed["result"]["full"] is True
+
+    assert len(suggestion_reads(api)) == 1
+    assert searches(api) == [{"text": "קוטג", "branchId": MY_BRANCH}] * 2
+
+    coordinator = entry.runtime_data
+    freezer.tick(timedelta(hours=23, minutes=59))
+    assert await coordinator.suggest(LIST_ID, "קוטג") is None
+    assert len(suggestion_reads(api)) == 1
+    freezer.tick(timedelta(minutes=1))
+    assert await coordinator.suggest(LIST_ID, "קוטג") is None
+    assert len(suggestion_reads(api)) == 2
+
+
+async def test_a_reload_asks_a_server_without_suggestions_again(
+    hass: HomeAssistant, api, entry, hass_ws_client
+) -> None:
+    await setup(hass, entry)
+    client = await hass_ws_client(hass)
+    suggestions_answer(api, "קוטג", status=403, json=NOT_FOR_HA)
+    api.post(RESOLVE_URL, json=found())
+    await ask(client, "adifli/search", text="קוטג", typing=True)
+
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    await ask(client, "adifli/search", text="קוטג", typing=True)
+
+    assert len(suggestion_reads(api)) == 2
+
+
+@pytest.mark.parametrize(
+    "refused",
+    [
+        {"status": 403, "json": {"error": "customer_role_required"}},
+        {"status": 400, "json": {"error": "invalid_request"}},
+    ],
+    ids=["another 403", "an unknown branch"],
+)
+async def test_suggestions_my_branch_is_refused_for_come_from_all_the_catalog(
+    hass: HomeAssistant, api, entry, hass_ws_client, refused
+) -> None:
+    await setup(hass, entry)
+    client = await hass_ws_client(hass)
+    suggestions_answer(api, "קוטג", **refused)
+    suggestions_answer(
+        api, "קוטג", None, json={"products": [suggestion(COTTAGE, "קוטג' 5%")]}
+    )
+    api.post(RESOLVE_URL, json=found())
+
+    typed = await ask(client, "adifli/search", text="קוטג", typing=True)
+
+    assert suggestion_reads(api) == [
+        {"q": "קוטג", "branchId": MY_BRANCH},
+        {"q": "קוטג"},
+    ]
+    assert typed["result"]["products"][0]["id"] == COTTAGE
+    assert typed["result"]["full"] is False
+    assert not searches(api)
+    assert entry.runtime_data.allows("suggestions")
+
+
+@pytest.mark.parametrize(
+    ("status", "error"), [(429, "rate_limited"), (503, "catalog_unavailable")]
+)
+async def test_suggestions_that_do_not_answer_fail_the_typing_and_stay_open(
+    hass: HomeAssistant, api, entry, hass_ws_client, status, error
+) -> None:
+    await setup(hass, entry)
+    client = await hass_ws_client(hass)
+    suggestions_answer(api, "קוטג", status=status, json={"error": error})
+    api.post(RESOLVE_URL, json=found(suggestion(COTTAGE, "קוטג' 5%")))
+
+    for _ in range(2):
+        typed = await ask(client, "adifli/search", text="קוטג", typing=True)
+        assert typed["error"]["translation_key"] == "cannot_connect"
+
+    # Not the paid search in their place, and they are asked again.
+    assert not searches(api)
+    assert len(suggestion_reads(api)) == 2
+
+
+async def test_without_my_branch_the_typing_asks_all_the_catalog(
+    hass: HomeAssistant, api, entry, hass_ws_client
+) -> None:
+    api.clear_requests()
+    api.get(LIST_URL, json=fixture("list"))
+    api.get(PRICES_URL, json={**fixture("prices"), "myBranch": None})
+    await setup(hass, entry)
+    client = await hass_ws_client(hass)
+    suggestions_answer(api, "קוטג", None, json={"products": []})
+
+    typed = await ask(client, "adifli/search", text="קוטג", typing=True)
+
+    assert suggestion_reads(api) == [{"q": "קוטג"}]
+    assert typed["result"] == {"products": [], "full": False}

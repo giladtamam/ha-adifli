@@ -69,12 +69,22 @@ class AdifliClient:
         self._token = token
 
     async def _request(
-        self, method: str, path: str, *, json: dict[str, Any] | None = None
+        self,
+        method: str,
+        path: str,
+        *,
+        json: dict[str, Any] | None = None,
+        params: dict[str, str] | None = None,
     ) -> Any:
         headers = {"Authorization": f"Bearer {self._token}"} if self._token else {}
         try:
             async with self._session.request(
-                method, f"{API_URL}{path}", json=json, headers=headers, timeout=_TIMEOUT
+                method,
+                f"{API_URL}{path}",
+                json=json,
+                params=params,
+                headers=headers,
+                timeout=_TIMEOUT,
             ) as response:
                 if response.status == 401:
                     raise AuthExpired
@@ -196,6 +206,19 @@ class AdifliClient:
             "/v1/lists/prices",
             json={"branchId": branch_id, "radiusMeters": radius_meters, "items": items},
         )
+
+    async def suggestions(
+        self, text: str, branch_id: str | None
+    ) -> list[dict[str, Any]]:
+        """Up to 10 catalog products whose name has the words, in the shape
+        `resolve` gives; no fallback stands behind it. With a branch, only
+        what it sells, and then with no brand or size. Ticket 311."""
+        params = {"q": text}
+        if branch_id:
+            params["branchId"] = branch_id
+        return (await self._request("GET", "/v1/catalog/suggestions", params=params))[
+            "products"
+        ]
 
     async def resolve(self, text: str, branch_id: str | None) -> list[dict[str, Any]]:
         """Up to 10 catalog products for free text; none when nothing fits.

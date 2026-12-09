@@ -387,6 +387,52 @@ const TESTS = {
     check(sentOf(hass, "adifli/search").length === 1, "Enter on the same words: no search");
   },
 
+  async "typing asks for suggestions, and Enter on them runs the full search once"() {
+    const hass = fakeHass();
+    hass.answers["adifli/search"] = (message) => ({
+      products: copy(message.typing ? PRODUCTS.slice(0, 1) : PRODUCTS),
+      full: !message.typing,
+    });
+    const card = await mount(hass);
+    $(card, "input").value = "קוטג";
+    $(card, "input").dispatchEvent(new Event("input"));
+    await wait(600);
+    const sent = () => sentOf(hass, "adifli/search");
+    check(sent().length === 1 && sent()[0].typing === true, "the typing says it is typing");
+    check($$(card, ".results button.result").length === 2, "one suggestion, and as typed");
+    $(card, "form").dispatchEvent(new Event("submit", { cancelable: true }));
+    await wait();
+    check(sent().length === 2 && !("typing" in sent()[1]), "Enter asks the full search");
+    check(sent()[1].text === "קוטג", "for the same words");
+    check($$(card, ".results button.result").length === 3, "and shows what it found");
+    $(card, "form").dispatchEvent(new Event("submit", { cancelable: true }));
+    await wait();
+    check(sent().length === 2, "Enter again: these are the full search's already");
+  },
+
+  async "Enter while the suggestions are on their way runs the full search when they arrive"() {
+    const hass = fakeHass();
+    const answers = [];
+    hass.answers["adifli/search"] = () => new Promise((resolve) => answers.push(resolve));
+    const card = await mount(hass);
+    $(card, "input").value = "קוטג";
+    $(card, "input").dispatchEvent(new Event("input"));
+    await wait(600);
+    $(card, "form").dispatchEvent(new Event("submit", { cancelable: true }));
+    await wait();
+    check(sentOf(hass, "adifli/search").length === 1, "not asked twice at once");
+    answers[0]({ products: copy(PRODUCTS.slice(0, 1)), full: false });
+    await wait();
+    const sent = sentOf(hass, "adifli/search");
+    check(sent.length === 2 && !("typing" in sent[1]), "the full search follows");
+    check($(card, ".results").classList.contains("loading"), "the suggestions wait, dimmed");
+    answers[1]({ products: copy(PRODUCTS), full: true });
+    await wait(1100);
+    check($$(card, ".results button.result").length === 3, "its products show");
+    check(sentOf(hass, "adifli/search").length === 2, "and nothing more is asked");
+    check(sentOf(hass, "adifli/priced").length === 1, "priced once, when they stayed");
+  },
+
   async "while newer words are searched the old products stay, and the typed row follows"() {
     const hass = fakeHass();
     const answers = [];
