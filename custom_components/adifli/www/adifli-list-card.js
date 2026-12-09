@@ -821,9 +821,9 @@
           el("span", { text: view.branch || "" }),
         );
       }
+      // A chip opens the same basket at the nearby branches.
+      const comparable = (view.branches || []).length > 1;
       if (view.cheaper) {
-        // The chip opens the same basket at the nearby branches.
-        const comparable = (view.branches || []).length > 1;
         this._chips.append(
           el(comparable ? "button" : "span", {
             type: comparable ? "button" : undefined,
@@ -835,6 +835,18 @@
               amount: `⁦₪${view.cheaper.saving}⁩`,
               chain: view.cheaper.chain,
             }),
+          }),
+        );
+      } else if (comparable) {
+        // My Branch is the cheapest: the others are still one tap away.
+        this._chips.append(
+          el("button", {
+            type: "button",
+            class: "chip plain",
+            "data-key": "branches",
+            "aria-haspopup": "dialog",
+            onclick: () => this._openBranches(),
+            text: this._t("branches"),
           }),
         );
       }

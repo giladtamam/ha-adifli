@@ -31,7 +31,7 @@ the total at your branch. Edit a dashboard → **Add card** → search for
 - **Amount:** − and + on each row; at 1 the − removes the item.
 - **Bought:** tick an item to move it under "Bought"; "Clear" removes them.
 - **Cheaper elsewhere:** a row says when a nearby branch has the product for
-  less. The green chip at the top opens the same basket at the nearby
+  less. A chip at the top opens the same basket at the nearby
   branches: yours first, then the cheapest.
 - **Remembered products:** once you picked a product for "חלב", the next
   item written "חלב" offers it as a chip: one tap.

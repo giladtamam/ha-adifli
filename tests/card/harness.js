@@ -756,6 +756,23 @@ const TESTS = {
     check(!$(card, ".chips button") && $(card, ".chips .chip.good"), "plain chip");
   },
 
+  async "with My Branch the cheapest a plain chip still opens the branches"() {
+    const view = { ...copy(VIEW), cheaper: null };
+    view.branches = [
+      { chain: "אושר עד", branch: "סגולה", total: "20.80", priced: 2, of: 2, mine: true },
+      { chain: "רמי לוי", branch: "בני ברק", total: "21.80", priced: 2, of: 2, mine: false },
+    ];
+    const card = await mount(fakeHass("en"), view);
+    const chip = $(card, '[data-key="branches"]');
+    check(chip.textContent === "Branches" && chip.matches("button.chip.plain"), "says Branches");
+    check(!$(card, ".chips .chip.good"), "nothing is cheaper");
+    chip.click();
+    check($(card, "dialog").open && $$($(card, "dialog"), ".row").length === 2, "opens them");
+    $(card, "dialog").close();
+    const alone = await mount(fakeHass("en"), { ...view, branches: [view.branches[0]] });
+    check(!$(alone, '[data-key="branches"]'), "no chip with one branch");
+  },
+
   async "a remembered product is one tap, in the item's place"() {
     const view = copy(VIEW);
     view.items[2].remembered = { id: "p9", name: "נייר אפייה סנו 20 מטר" };
