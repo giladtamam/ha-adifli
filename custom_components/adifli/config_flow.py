@@ -337,24 +337,8 @@ class PickProductsFlow(OptionsFlow):
         coordinator = self._coordinator
         if coordinator is None:
             return self.async_abort(reason="not_loaded")
-        state = coordinator.data.get(self._chosen["list_id"])
-        my_branch = state.pricing["myBranch"] if state and state.pricing else None
-        # Only what My Branch sells, while its prices are current.
-        branch_id = (
-            my_branch["branch"]["id"]
-            if my_branch and my_branch["status"] == "current"
-            else None
-        )
         try:
-            try:
-                products = await coordinator.client.resolve(text, branch_id)
-            except (AuthExpired, NotFound, Unavailable, RateLimited):
-                raise
-            except AdifliError:
-                # A branch the catalog no longer knows: search all of it.
-                if branch_id is None:
-                    raise
-                products = await coordinator.client.resolve(text, None)
+            products = await coordinator.search(self._chosen["list_id"], text)
         except AuthExpired:
             return self._reconnect()
         except AdifliError as error:

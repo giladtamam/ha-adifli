@@ -7,17 +7,28 @@ import contextlib
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_TOKEN, Platform
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.typing import ConfigType
 
 from .api import AdifliClient, AdifliError
+from .card import async_setup_card
 from .const import CONF_LIST_ID, CONF_LISTS, DOMAIN
 from .coordinator import AdifliCoordinator
+from .images import Images, images_store_of
 from .news import News, store_of
 
 PLATFORMS = [Platform.EVENT, Platform.SENSOR, Platform.TODO]
 
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
+
 type AdifliConfigEntry = ConfigEntry[AdifliCoordinator]
+
+
+async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+    await async_setup_card(hass)
+    return True
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: AdifliConfigEntry) -> bool:
@@ -26,6 +37,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: AdifliConfigEntry) -> bo
     await coordinator.async_config_entry_first_refresh()
     coordinator.news = News(hass, entry, coordinator)
     await coordinator.news.async_load()
+    coordinator.images = Images(hass, entry, coordinator)
+    await coordinator.images.async_load()
     entry.runtime_data = coordinator
     # A list taken out by Reconfigure leaves with its entities. The
     # connection's own device (the price alerts) stays.
@@ -42,11 +55,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: AdifliConfigEntry) -> bo
     # now for the first read.
     entry.async_on_unload(coordinator.async_add_listener(coordinator.news.announce))
     coordinator.news.announce()
+    entry.async_on_unload(coordinator.async_add_listener(coordinator.images.after_poll))
+    coordinator.images.after_poll()
     return True
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: AdifliConfigEntry) -> bool:
-    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    if unloaded:
+        for ended in list(entry.runtime_data.card_ended):
+            ended()
+        entry.runtime_data.card_ended.clear()
+    return unloaded
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: AdifliConfigEntry) -> None:
@@ -59,3 +79,4 @@ async def async_remove_entry(hass: HomeAssistant, entry: AdifliConfigEntry) -> N
     with contextlib.suppress(AdifliError):
         await client.logout()
     await store_of(hass, entry).async_remove()
+    await images_store_of(hass, entry).async_remove()

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 from homeassistant.const import CONF_TOKEN
@@ -47,6 +48,17 @@ def fixture(name: str) -> Any:
 @pytest.fixture(autouse=True)
 def enable_custom_integrations(enable_custom_integrations):
     """Let Home Assistant load the integration under custom_components."""
+
+
+@pytest.fixture(autouse=True)
+def no_picture_search(request):
+    """Lists do not look for their products' pictures, except in a test
+    marked `pictures`: that search would need an answer in every test."""
+    if request.node.get_closest_marker("pictures"):
+        yield
+        return
+    with patch("custom_components.adifli.images.Images._missing", return_value=[]):
+        yield
 
 
 @pytest.fixture

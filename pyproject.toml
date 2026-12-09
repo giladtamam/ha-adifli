@@ -1,6 +1,7 @@
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
+markers = ["pictures: the list looks for its products' pictures"]
 
 [tool.ruff]
 target-version = "py313"

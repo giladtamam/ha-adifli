@@ -4,18 +4,26 @@ from __future__ import annotations
 
 import contextlib
 import logging
-from collections.abc import Callable
+from collections import deque
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
-from .api import AdifliClient, AdifliError, AuthExpired, NotFound
+from .api import (
+    AdifliClient,
+    AdifliError,
+    AuthExpired,
+    NotFound,
+    RateLimited,
+    Unavailable,
+)
 from .const import (
     CONF_HOUSEHOLD_ID,
     CONF_LIST_ID,
@@ -24,12 +32,29 @@ from .const import (
     ITEMS_INTERVAL,
     PRICE_MISSES_ALLOWED,
     PRICES_INTERVAL,
+    SEARCHES_A_MINUTE,
 )
 
 if TYPE_CHECKING:
+    from .images import Images
     from .news import News
 
 _LOGGER = logging.getLogger(__name__)
+
+FOUND_KEPT = 200
+MINUTE = timedelta(minutes=1)
+
+
+def failure(error: AdifliError) -> HomeAssistantError:
+    """The error to show for a write or a search Adifli did not do."""
+    key = (
+        "item_gone"
+        if isinstance(error, NotFound)
+        else "cannot_connect"
+        if isinstance(error, (Unavailable, RateLimited))
+        else "refused"
+    )
+    return HomeAssistantError(translation_domain=DOMAIN, translation_key=key)
 
 
 @dataclass
@@ -89,6 +114,13 @@ class AdifliCoordinator(DataUpdateCoordinator[dict[str, ListState | None]]):
         self.alert_reads = 0
         self._alerts_attempted_at: datetime | None = None
         self.news: News
+        self.images: Images
+        # Told when the entry unloads: the cards' subscriptions end.
+        self.card_ended: set[Callable[[], None]] = set()
+        # Catalog products the searches found, by id: an add knows the name,
+        # the unit and the picture of what was tapped.
+        self.found: dict[str, dict[str, Any]] = {}
+        self._searched_at: deque[datetime] = deque(maxlen=SEARCHES_A_MINUTE)
 
     def price_reads(self, list_id: str) -> int:
         """How many price reads of the list succeeded so far."""
@@ -97,6 +129,62 @@ class AdifliCoordinator(DataUpdateCoordinator[dict[str, ListState | None]]):
     def names(self, list_id: str) -> dict[str, str]:
         """Catalog product names by item id, as the price reads gave them."""
         return self._prices[list_id].names if list_id in self._prices else {}
+
+    async def write(self, change: Callable[[], Awaitable[Any]]) -> Any:
+        """Write to Adifli, say why when it fails, and read the lists again."""
+        try:
+            result = await change()
+        except AuthExpired as error:
+            self.config_entry.async_start_reauth(self.hass)
+            raise HomeAssistantError(
+                translation_domain=DOMAIN, translation_key="connection_ended"
+            ) from error
+        except AdifliError as error:
+            # Part of the change may have gone through: show what is there.
+            await self.async_refresh()
+            raise failure(error) from error
+        await self.async_refresh()
+        return result
+
+    def name_item(self, list_id: str, item_id: str, name: str) -> None:
+        """Name a new item before a price read does."""
+        self._prices.setdefault(list_id, _Prices()).names[item_id] = name
+
+    def my_branch(self, list_id: str) -> str | None:
+        """My Branch of the list, while its prices are current."""
+        state = (self.data or {}).get(list_id)
+        branch = state.pricing["myBranch"] if state and state.pricing else None
+        if branch and branch["status"] == "current":
+            return branch["branch"]["id"]
+        return None
+
+    async def search(self, list_id: str, text: str) -> list[dict[str, Any]]:
+        """Catalog products for the words: what My Branch sells, when known."""
+        branch_id = self.my_branch(list_id)
+        try:
+            products = await self.client.resolve(text, branch_id)
+        except (AuthExpired, NotFound, Unavailable, RateLimited):
+            raise
+        except AdifliError:
+            # A branch the catalog no longer knows: search all of it.
+            if branch_id is None:
+                raise
+            products = await self.client.resolve(text, None)
+        for product in products:
+            self.found.pop(product["id"], None)
+            self.found[product["id"]] = product
+        while len(self.found) > FOUND_KEPT:
+            del self.found[next(iter(self.found))]
+        return products
+
+    def may_search(self) -> bool:
+        """Count one search; False when this minute had its share already."""
+        now = dt_util.utcnow()
+        searched = self._searched_at
+        if len(searched) == searched.maxlen and now - searched[0] < MINUTE:
+            return False
+        searched.append(now)
+        return True
 
     async def replace_item(
         self,

@@ -91,6 +91,15 @@
     },
     "item_gone": {
       "message": "הפריט כבר לא ברשימה."
+    },
+    "not_a_list": {
+      "message": "זו לא רשימה של עדיפלי."
+    },
+    "search_length": {
+      "message": "כתבו בין 3 ל-120 תווים."
+    },
+    "slow_down": {
+      "message": "יותר מדי חיפושים. נסו שוב בעוד דקה."
     }
   },
   "options": {

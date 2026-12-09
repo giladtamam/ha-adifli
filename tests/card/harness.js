@@ -1,0 +1,403 @@
+// Runs in the page: draws the card for a screenshot (?shot=he-dark-0-360: language, theme, results open, width), or
+// asserts its behaviour and writes PASS or FAIL into #result.
+const ENTITY = "todo.weekly";
+const PICTURE =
+  "https://api.adifli.co.il/mobile-api/v1/catalog/product-images/07290000074153/cc49267f33884012-thumb.jpg";
+
+const VIEW = {
+  name: "קניות לשבוע",
+  branch: "אושר עד",
+  total: "124.50",
+  priced: 3,
+  of: 4,
+  cheaper: { chain: "רמי לוי", saving: "3.20" },
+  items: [
+    { id: "a", name: "חלב תנובה 3% 1 ליטר", done: false, amount: 2, by_weight: false,
+      product: true, image: PICTURE, total: "13.00", promotion: "2 ב-10 ₪" },
+    { id: "b", name: "עגבניות", done: false, amount: 1.5, by_weight: true,
+      product: true, image: null, total: "11.85", promotion: null },
+    { id: "c", name: "נייר אפייה", done: false, amount: 1, by_weight: false,
+      product: false, image: null, total: null, promotion: null },
+    { id: "d", name: "קפה נמס 200 גרם", done: true, amount: 1, by_weight: false,
+      product: true, image: null, total: null, promotion: null },
+  ],
+};
+const PRODUCTS = [
+  { id: "p1", name: "קוטג' 5% 250 גרם", brand: "תנובה", size: "250 גרם", image: PICTURE,
+    by_weight: false, on_list: false },
+  { id: "p2", name: "קוטג' 9%", brand: "טרה", size: null, image: null,
+    by_weight: false, on_list: true },
+];
+
+// Passed to mount() for a card that got no view yet.
+const NO_VIEW = false;
+const copy = (value) => JSON.parse(JSON.stringify(value));
+const wait = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function fakeHass(language = "en") {
+  const listeners = { ready: new Set() };
+  const hass = {
+    language,
+    states: { [ENTITY]: { state: "3", attributes: { friendly_name: "Weekly" } } },
+    entities: { [ENTITY]: { platform: "adifli" }, "todo.other": { platform: "local_todo" } },
+    subscriptions: [],
+    sent: [],
+    services: [],
+    toasts: [],
+    answers: {}, // by message type: a function giving the answer or throwing
+    loadBackendTranslation: () => Promise.resolve(),
+    localize: (key) => (key.endsWith("slow_down.message") ? "Slow down (localized)" : ""),
+    callService: (domain, service, data, target) => {
+      hass.services.push({ domain, service, data, target });
+      return Promise.resolve();
+    },
+    connection: {
+      addEventListener: (type, fn) => listeners[type].add(fn),
+      removeEventListener: (type, fn) => listeners[type].delete(fn),
+      fire: (type) => [...listeners[type]].forEach((fn) => fn()),
+      subscribeMessage: (callback, message, options) => {
+        const sub = { callback, message, options, unsubscribed: false };
+        hass.subscriptions.push(sub);
+        if (hass.refuseSubscribe) return Promise.reject({ code: "home_assistant_error" });
+        const answer = hass.slowSubscribe ? wait(50) : Promise.resolve();
+        return answer.then(() => () => {
+          sub.unsubscribed = true;
+          return Promise.resolve();
+        });
+      },
+      sendMessagePromise: (message) => {
+        hass.sent.push(message);
+        const answer = hass.answers[message.type];
+        return new Promise((resolve, reject) => {
+          Promise.resolve()
+            .then(() => (answer ? answer(message) : null))
+            .then(resolve, reject);
+        });
+      },
+    },
+  };
+  return hass;
+}
+
+async function mount(hass, view = VIEW) {
+  const card = document.createElement("adifli-list-card");
+  card.setConfig({ entity: ENTITY });
+  card.hass = hass;
+  card.addEventListener("hass-notification", (event) =>
+    hass.toasts.push(event.detail.message),
+  );
+  document.getElementById("stage").replaceChildren(card);
+  await wait();
+  if (view !== NO_VIEW && hass.subscriptions.length) {
+    hass.subscriptions.at(-1).callback({ view: copy(view) });
+  }
+  return card;
+}
+
+const $ = (node, selector) => (node.shadowRoot || node).querySelector(selector);
+const $$ = (node, selector) => [...(node.shadowRoot || node).querySelectorAll(selector)];
+const row = (card, id) => $(card, `[data-item="${id}"]`);
+const sentOf = (hass, type) => hass.sent.filter((message) => message.type === type);
+
+function check(condition, what) {
+  if (!condition) throw new Error(what);
+}
+
+async function search(card, text) {
+  $(card, "input").value = text;
+  $(card, "form").dispatchEvent(new Event("submit", { cancelable: true }));
+  await wait();
+}
+
+const TESTS = {
+  async "the rows, the total and the chips come from the view"() {
+    const card = await mount(fakeHass());
+    check($(card, ".title").textContent === "קניות לשבוע", "title");
+    check($(card, ".total").textContent === "₪124.50", "total");
+    check($(card, ".sum").textContent.includes("אושר עד"), "branch");
+    const chips = $$(card, ".chips .chip").map((chip) => chip.textContent);
+    check(chips[0].includes("3.20") && chips[0].includes("רמי לוי"), "cheaper chip");
+    check(chips[1] === "3 of 4 priced", "priced chip");
+    check($$(card, ".rows .row").length === 3, "three rows to buy");
+    check($(row(card, "a"), ".price").textContent === "₪13.00", "row price");
+    check($(row(card, "a"), ".chip").textContent === "2 ב-10 ₪", "promotion");
+    check($(row(card, "a"), "img").getAttribute("src") === PICTURE, "picture");
+    check($(row(card, "b"), ".n").textContent === "1.5 kg", "weight");
+    check(!$(row(card, "c"), ".price") && $(row(card, "c"), ".pic.none"), "free text");
+    check($(card, ".fold .open").textContent.includes("Bought (1)"), "bought line");
+    check(!row(card, "d"), "bought rows are folded");
+  },
+
+  async "a tick, an untick, the bin and clear call the to-do services with the item's id"() {
+    const hass = fakeHass();
+    const card = await mount(hass);
+    $(row(card, "a"), ".check").click();
+    $(row(card, "c"), ".less").click(); // amount 1: the bin
+    $(card, ".fold .open").click();
+    $(row(card, "d"), ".check").click();
+    $(card, ".fold .clear").click();
+    await wait();
+    const calls = hass.services.map((call) => [call.service, call.data, call.target]);
+    check(
+      JSON.stringify(calls) ===
+        JSON.stringify([
+          ["update_item", { item: "a", status: "completed" }, { entity_id: ENTITY }],
+          ["remove_item", { item: ["c"] }, { entity_id: ENTITY }],
+          ["update_item", { item: "d", status: "needs_action" }, { entity_id: ENTITY }],
+          ["remove_completed_items", {}, { entity_id: ENTITY }],
+        ]),
+      JSON.stringify(calls),
+    );
+    check(!hass.sent.length, "no amount was sent for the bin");
+  },
+
+  async "three quick taps send one amount, and a view meanwhile does not change it"() {
+    const hass = fakeHass();
+    const card = await mount(hass);
+    for (let tap = 0; tap < 3; tap += 1) $(row(card, "a"), ".more").click();
+    check($(row(card, "a"), ".n").textContent === "5", "shown at once");
+    hass.subscriptions[0].callback({ view: copy(VIEW) }); // still amount 2
+    check($(row(card, "a"), ".n").textContent === "5", "the pending amount wins");
+    check(!sentOf(hass, "adifli/amount").length, "nothing sent before the wait");
+    await wait(700);
+    const sent = sentOf(hass, "adifli/amount");
+    check(sent.length === 1 && sent[0].amount === 5 && sent[0].item_id === "a", "one send");
+    check(sent[0].entity_id === ENTITY, "for the entity");
+  },
+
+  async "a weight steps by half a kilo"() {
+    const hass = fakeHass();
+    const card = await mount(hass);
+    $(row(card, "b"), ".less").click();
+    check($(row(card, "b"), ".n").textContent === "1 kg", "1.5 to 1");
+    await wait(700);
+    check(sentOf(hass, "adifli/amount")[0].amount === 1, "sent");
+  },
+
+  async "an amount Adifli refuses shows the old one again, and says why"() {
+    const hass = fakeHass();
+    hass.answers["adifli/amount"] = () =>
+      Promise.reject({ code: "home_assistant_error", translation_key: "slow_down", message: "raw" });
+    const card = await mount(hass);
+    $(row(card, "a"), ".more").click();
+    await wait(700);
+    check($(row(card, "a"), ".n").textContent === "2", "back to the view's amount");
+    check(hass.toasts[0] === "Slow down (localized)", `toast: ${hass.toasts[0]}`);
+  },
+
+  async "a card taken off the page sends its pending amount and unsubscribes"() {
+    const hass = fakeHass();
+    const card = await mount(hass);
+    $(row(card, "a"), ".more").click();
+    card.remove();
+    await wait();
+    check(sentOf(hass, "adifli/amount")[0].amount === 3, "sent at once");
+    check(hass.subscriptions[0].unsubscribed, "unsubscribed");
+  },
+
+  async "a card removed before the subscribe answer still unsubscribes"() {
+    const hass = fakeHass();
+    hass.slowSubscribe = true;
+    const card = await mount(hass, NO_VIEW);
+    card.remove();
+    await wait(80);
+    check(hass.subscriptions.length === 1, "one subscription");
+    check(hass.subscriptions[0].unsubscribed, "unsubscribed when the answer came");
+    hass.subscriptions[0].callback({ view: copy(VIEW) });
+    check(!row(card, "a"), "a late view is not drawn");
+  },
+
+  async "a new hass object neither subscribes again nor draws"() {
+    const hass = fakeHass();
+    const card = await mount(hass);
+    const before = row(card, "a");
+    card.hass = { ...hass };
+    card.hass = { ...hass };
+    check(hass.subscriptions.length === 1, "one subscription");
+    check(row(card, "a") === before, "the row was not drawn again");
+    check(hass.subscriptions[0].options.resubscribe === false, "resubscribe is off");
+  },
+
+  async "ended and the connection's ready lead to a new subscription"() {
+    const hass = fakeHass();
+    const card = await mount(hass);
+    hass.subscriptions[0].callback({ ended: true });
+    check($(card, ".note").textContent === "The list is not available", "says so");
+    check(hass.subscriptions.length === 1, "not at once: 5 seconds apart");
+    await wait(5100);
+    check(hass.subscriptions.length === 2, "subscribed again");
+    hass.subscriptions[1].callback({ view: copy(VIEW) });
+    check($(card, ".note").textContent === "", "available again");
+    await wait(5100);
+    hass.connection.fire("ready");
+    await wait();
+    check(hass.subscriptions.length === 3, "ready subscribes again");
+    check(hass.subscriptions[1].unsubscribed, "and drops the old one");
+  },
+
+  async "a refused subscription is tried again, and not while the entity is unavailable"() {
+    const hass = fakeHass();
+    hass.refuseSubscribe = true;
+    const card = await mount(hass, NO_VIEW);
+    check(hass.subscriptions.length === 1, "tried once");
+    hass.refuseSubscribe = false;
+    hass.states[ENTITY].state = "unavailable";
+    card.hass = { ...hass };
+    await wait(5100);
+    check(hass.subscriptions.length === 1, "not while unavailable");
+    hass.states[ENTITY].state = "2";
+    card.hass = { ...hass };
+    await wait();
+    check(hass.subscriptions.length === 2, "again when it is back");
+  },
+
+  async "enter searches once, a tap adds once, and the results close"() {
+    const hass = fakeHass();
+    hass.answers["adifli/search"] = () => ({ products: copy(PRODUCTS) });
+    const card = await mount(hass);
+    await search(card, "קו");
+    check(!hass.sent.length, "two characters are not searched");
+    await search(card, "קוטג");
+    check(sentOf(hass, "adifli/search").length === 1, "one search");
+    check(sentOf(hass, "adifli/search")[0].text === "קוטג", "the words");
+    const results = $$(card, ".results button.result");
+    check(results.length === 3, "two products and the as-typed row");
+    check(results[0].textContent.includes("תנובה · 250 גרם"), "brand and size");
+    check(results[1].disabled, "the one on the list takes no tap");
+    results[0].click();
+    results[0].click();
+    await wait();
+    const adds = sentOf(hass, "adifli/add");
+    check(adds.length === 1 && adds[0].product_id === "p1", "one add");
+    check(!$$(card, ".results .result").length, "results closed");
+    check($(card, "input").value === "", "the field is empty");
+  },
+
+  async "a late answer of an older search is not shown"() {
+    const hass = fakeHass();
+    let first;
+    hass.answers["adifli/search"] = (message) =>
+      message.text === "חלב"
+        ? new Promise((resolve) => (first = resolve))
+        : { products: [copy(PRODUCTS[0])] };
+    const card = await mount(hass);
+    await search(card, "חלב");
+    await search(card, "קוטג");
+    first({ products: copy(PRODUCTS) });
+    await wait();
+    check($$(card, ".results button.result").length === 2, "the newer answer stays");
+  },
+
+  async "an add that fails keeps the results and the words"() {
+    const hass = fakeHass();
+    hass.answers["adifli/search"] = () => ({ products: copy(PRODUCTS) });
+    hass.answers["adifli/add"] = () => Promise.reject({ message: "Adifli said no" });
+    const card = await mount(hass);
+    await search(card, "קוטג");
+    $$(card, ".results button.result")[0].click();
+    await wait();
+    check(hass.toasts[0] === "Adifli said no", "the error's own message");
+    check($$(card, ".results button.result").length === 3, "still open");
+    check($(card, "input").value === "קוטג", "the words stay");
+  },
+
+  async "nothing found still offers the words as typed"() {
+    const hass = fakeHass();
+    hass.answers["adifli/search"] = () => ({ products: [] });
+    const card = await mount(hass);
+    await search(card, "נייר אפייה");
+    check($(card, ".results").textContent.includes("Nothing found"), "says so");
+    $(card, ".results button.typed").click();
+    await wait();
+    const call = hass.services[0];
+    check(call.service === "add_item" && call.data.item === "נייר אפייה", "add_item");
+    check(!$$(card, ".results .result").length, "closed");
+  },
+
+  async "a hostile name is shown as text"() {
+    const view = copy(VIEW);
+    view.items[0].name = '<img src=x onerror="window.pwned=1">';
+    view.name = "<b>bold</b>";
+    const hass = fakeHass();
+    hass.answers["adifli/search"] = () => ({
+      products: [{ ...PRODUCTS[0], name: "<script>window.pwned=1<\/script>" }],
+    });
+    const card = await mount(hass, view);
+    await search(card, "<i>x</i>");
+    await wait(50);
+    check(row(card, "a").querySelector(".name").textContent.startsWith("<img"), "as text");
+    check($$(card, "img").every((img) => img.getAttribute("src") === PICTURE), "no new img");
+    check(!$(card, "b, i, script") && !window.pwned, "nothing was parsed");
+  },
+
+  async "a picture that fails, or is not https, shows the basket"() {
+    const view = copy(VIEW);
+    view.items[1].image = "javascript:alert(1)";
+    const card = await mount(fakeHass(), view);
+    check(!$(row(card, "b"), "img"), "no img for a link that is not https");
+    $(row(card, "a"), "img").dispatchEvent(new Event("error"));
+    check(!$(row(card, "a"), "img"), "the broken img is gone");
+    check($(row(card, "a"), '.pic.none ha-icon[icon="mdi:basket-outline"]'), "basket");
+  },
+
+  async "Hebrew is right to left with Hebrew texts"() {
+    const card = await mount(fakeHass("he"));
+    check($(card, "ha-card").dir === "rtl", "rtl");
+    check($(card, "input").placeholder === "הוספת מוצר", "placeholder");
+    check($(card, ".total").getAttribute("dir") === "ltr", "money stays left to right");
+    const english = await mount(fakeHass("de"));
+    check($(english, "ha-card").dir === "ltr", "other languages read English");
+  },
+
+  async "a list gone from Adifli, and an empty one, say so without a search field"() {
+    const card = await mount(fakeHass(), null);
+    check($(card, ".note").textContent === "The list is not available", "gone");
+    check($(card, "form").hidden, "no search");
+    const empty = await mount(fakeHass(), { ...copy(VIEW), items: [] });
+    check($(empty, ".note").textContent === "The list is empty", "empty");
+  },
+
+  async "both text tables have the same keys, and the picker finds the card"() {
+    const Card = customElements.get("adifli-list-card");
+    const keys = (table) => Object.keys(table).sort().join();
+    check(keys(Card.texts.en) === keys(Card.texts.he), "same keys");
+    check(Card.getStubConfig(fakeHass()).entity === ENTITY, "stub config");
+    const selector = Card.getConfigForm().schema[0].selector.entity.filter;
+    check(selector.integration === "adifli" && selector.domain === "todo", "form");
+    check(window.customCards.some((card) => card.type === "adifli-list-card"), "listed");
+    check(Card.nextAmount(1, false, -1) === null, "one less than 1 removes");
+    check(Card.nextAmount(99, false, 1) === 99 && Card.nextAmount(0.5, true, -1) === null, "limits");
+  },
+};
+
+async function shot(spec) {
+  const [language, theme, results, width] = spec.split("-");
+  document.body.className = theme;
+  document.getElementById("stage").style.width = `${width || 360}px`;
+  document.getElementById("result").remove();
+  const hass = fakeHass(language);
+  hass.answers["adifli/search"] = () => ({ products: copy(PRODUCTS) });
+  const card = await mount(hass);
+  $(card, ".fold .open").click();
+  if (results === "1") await search(card, "קוטג");
+}
+
+async function run() {
+  const failed = [];
+  for (const [name, test] of Object.entries(TESTS)) {
+    try {
+      await test();
+    } catch (error) {
+      failed.push(`${name}: ${error.message}`);
+    }
+  }
+  document.getElementById("stage").replaceChildren();
+  const total = Object.keys(TESTS).length;
+  document.getElementById("result").textContent = failed.length
+    ? `FAIL ${failed.length}/${total}\n${failed.join("\n")}`
+    : `PASS ${total}/${total}`;
+}
+
+const wanted = new URLSearchParams(location.search).get("shot");
+if (wanted) shot(wanted);
+else run();

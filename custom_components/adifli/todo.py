@@ -17,7 +17,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from . import AdifliConfigEntry
-from .api import AdifliError, AuthExpired, NotFound, RateLimited, Unavailable
+from .api import NotFound
 from .const import CONF_HOUSEHOLD_ID, CONF_LIST_ID, CONF_LISTS, DOMAIN
 from .entity import AdifliListEntity
 
@@ -225,25 +225,4 @@ class AdifliTodoList(AdifliListEntity, TodoListEntity):
         )
 
     async def _change(self, write: Callable[[], Awaitable[None]]) -> None:
-        """Write to Adifli, say why when it fails, and read the list again."""
-        try:
-            await write()
-        except AuthExpired as error:
-            self.coordinator.config_entry.async_start_reauth(self.hass)
-            raise HomeAssistantError(
-                translation_domain=DOMAIN, translation_key="connection_ended"
-            ) from error
-        except AdifliError as error:
-            # Part of the change may have gone through: show what is there.
-            await self.coordinator.async_refresh()
-            key = (
-                "item_gone"
-                if isinstance(error, NotFound)
-                else "cannot_connect"
-                if isinstance(error, (Unavailable, RateLimited))
-                else "refused"
-            )
-            raise HomeAssistantError(
-                translation_domain=DOMAIN, translation_key=key
-            ) from error
-        await self.coordinator.async_refresh()
+        await self.coordinator.write(write)

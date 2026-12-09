@@ -1,0 +1,872 @@
+"""The card's side of Home Assistant: its file, its commands, its pictures."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from datetime import timedelta
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+from freezegun.api import FrozenDateTimeFactory
+from homeassistant.components.frontend import DATA_EXTRA_MODULE_URL, UrlManager
+from homeassistant.config_entries import SOURCE_REAUTH
+from homeassistant.core import HomeAssistant
+from homeassistant.setup import async_setup_component
+from pytest_homeassistant_custom_component.common import async_fire_time_changed
+from pytest_homeassistant_custom_component.test_util.aiohttp import (
+    AiohttpClientMockResponse,
+)
+
+from custom_components.adifli import images
+from custom_components.adifli.card import CARD_FILE, CARD_URL, VERSION, view
+from custom_components.adifli.const import DOMAIN, SEARCHES_A_MINUTE
+from custom_components.adifli.coordinator import ListState
+
+from .conftest import LIST_URL, PRICES_URL, fixture
+
+TODO = "todo.qnyvt_lshbv"
+ITEMS_URL = f"{LIST_URL}/items"
+RESOLVE_URL = "https://api.adifli.co.il/v1/catalog/resolve"
+
+MILK = "a1000000-0000-4000-8000-000000000001"
+TOMATOES = "a1000000-0000-4000-8000-000000000002"
+CANDLES = "a1000000-0000-4000-8000-000000000003"
+COFFEE = "a1000000-0000-4000-8000-000000000004"
+NEW_ITEM = "c3000000-0000-4000-8000-000000000009"
+MILK_PRODUCT = "gtin:7290000000008:each"
+TOMATOES_PRODUCT = "gtin:2000000000015:kg"
+COFFEE_PRODUCT = "gtin:7290000000053:each"
+COTTAGE = "gtin:7290000000091:each"
+CUCUMBERS = "gtin:2000000000022:kg"
+PICTURE = "https://api.adifli.co.il/pictures/cottage-thumb.jpg"
+
+
+def suggestion(product_id: str, name: str, **fields) -> dict:
+    return {
+        "id": product_id,
+        "nameHe": name,
+        "brand": None,
+        "size": None,
+        "imageUrl": None,
+        "pricingUnit": "kg" if product_id.endswith(":kg") else "each",
+        **fields,
+    }
+
+
+def found(*products: dict) -> dict:
+    if not products:
+        return {"status": "no_match", "via": None, "products": []}
+    return {"status": "matched", "via": "catalog", "products": list(products)}
+
+
+def items() -> list[dict]:
+    return fixture("list")["items"]
+
+
+def adifli_has(api, list_items: list[dict]) -> None:
+    api.clear_requests()
+    api.get(LIST_URL, json={**fixture("list"), "items": list_items})
+    api.get(PRICES_URL, json=fixture("prices"))
+
+
+def writes(api) -> list[tuple]:
+    return [
+        (call[0], str(call[1]), call[2])
+        for call in api.mock_calls
+        if call[0] != "GET" and str(call[1]) != RESOLVE_URL
+    ]
+
+
+def searches(api) -> list[dict]:
+    return [call[2] for call in api.mock_calls if str(call[1]) == RESOLVE_URL]
+
+
+async def setup(hass: HomeAssistant, entry) -> None:
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+
+async def tick(hass: HomeAssistant, freezer: FrozenDateTimeFactory, **by) -> None:
+    freezer.tick(timedelta(**(by or {"minutes": 1})))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+
+
+async def ask(client, command: str, **data) -> dict:
+    await client.send_json_auto_id({"type": command, "entity_id": TODO, **data})
+    return await client.receive_json()
+
+
+async def subscribed(client, entity_id: str = TODO) -> dict:
+    """Subscribe, and give the first view."""
+    await client.send_json_auto_id(
+        {"type": "adifli/list/subscribe", "entity_id": entity_id}
+    )
+    assert (await client.receive_json())["success"]
+    return (await client.receive_json())["event"]["view"]
+
+
+async def nothing_more(client) -> bool:
+    """Whether the next message is the answer to a ping, not a view."""
+    await client.send_json_auto_id({"type": "ping"})
+    return (await client.receive_json())["type"] == "pong"
+
+
+def by_id(shown: dict) -> dict[str, dict]:
+    return {item["id"]: item for item in shown["items"]}
+
+
+# ---- the file ----
+
+
+async def test_home_assistant_serves_the_card_named_by_its_version(
+    hass: HomeAssistant, api, entry, hass_client
+) -> None:
+    await setup(hass, entry)
+
+    response = await (await hass_client()).get(CARD_URL)
+
+    assert response.status == 200
+    manifest = json.loads(CARD_FILE.parent.parent.joinpath("manifest.json").read_text())
+    assert manifest["version"] == VERSION
+    # A browser fetches the file again only when the version in its link
+    # changes: the two move together.
+    first_line = (await response.text()).splitlines()[0]
+    assert first_line == f"// adifli-list-card {VERSION}"
+
+
+async def test_every_dashboard_loads_the_card_when_there_is_a_frontend(
+    hass: HomeAssistant, api, entry
+) -> None:
+    # The frontend package is not installed for the tests: this is what its
+    # setup leaves behind.
+    hass.config.components.add("frontend")
+    hass.data[DATA_EXTRA_MODULE_URL] = UrlManager(lambda change, url: None, [])
+
+    await setup(hass, entry)
+
+    assert hass.data[DATA_EXTRA_MODULE_URL].urls == {f"{CARD_URL}?v={VERSION}"}
+
+
+async def test_the_three_text_files_and_the_card_name_the_same_errors() -> None:
+    folder = Path(images.__file__).parent
+    keys = [
+        set(json.loads((folder / name).read_text("utf-8"))["exceptions"])
+        for name in ("strings.json", "translations/en.json", "translations/he.json")
+    ]
+    assert keys[0] == keys[1] == keys[2]
+    assert {"slow_down", "search_length", "not_a_list"} <= keys[0]
+
+
+# ---- the view ----
+
+
+async def test_the_view_has_the_rows_with_prices_and_the_totals(
+    hass: HomeAssistant, api, entry, hass_ws_client
+) -> None:
+    await setup(hass, entry)
+
+    shown = await subscribed(await hass_ws_client(hass))
+
+    assert {key: shown[key] for key in shown if key != "items"} == {
+        "name": "קניות לשבוע",
+        "branch": "אושר עד",
+        "total": "24.85",
+        "priced": 2,
+        "of": 3,
+        "cheaper": {"chain": "רמי לוי", "saving": "1.75"},
+    }
+    assert [item["id"] for item in shown["items"]] == [MILK, TOMATOES, CANDLES, COFFEE]
+    rows = by_id(shown)
+    assert rows[MILK] == {
+        "id": MILK,
+        "name": "חלב 3% 1 ליטר",
+        "done": False,
+        "amount": 2,
+        "by_weight": False,
+        "product": True,
+        "image": None,
+        "total": "13.00",
+        "promotion": "2 ב-10 ₪",
+    }
+    assert rows[TOMATOES]["amount"] == 1.5
+    assert rows[TOMATOES]["by_weight"] is True
+    assert rows[TOMATOES]["total"] == "11.85"
+    assert rows[TOMATOES]["promotion"] is None
+    # Free text, and ticked: no product, no price.
+    assert rows[CANDLES]["name"] == "נרות שבת"
+    assert rows[CANDLES]["product"] is False
+    assert rows[CANDLES]["done"] is True
+    assert rows[CANDLES]["total"] is None
+    # A product My Branch does not sell has no price there.
+    assert rows[COFFEE]["total"] is None
+
+
+def test_a_ticked_item_shows_no_price_even_when_adifli_prices_it() -> None:
+    listed = fixture("list")
+    listed["items"][0]["done"] = True
+
+    shown = view(ListState(listed, fixture("prices")), {}, images_of({}))
+
+    assert by_id(shown)[MILK]["total"] is None
+    assert by_id(shown)[MILK]["promotion"] is None
+
+
+def images_of(known: dict[str, str]):
+    class Known:
+        def of(self, product_id):
+            return known.get(product_id)
+
+    return Known()
+
+
+@pytest.mark.parametrize(
+    "pricing",
+    [
+        None,
+        {**fixture("prices"), "myBranch": None},
+        {
+            **fixture("prices"),
+            "myBranch": {**fixture("prices")["myBranch"], "status": "stale"},
+        },
+    ],
+    ids=["no prices yet", "no My Branch", "My Branch not current"],
+)
+def test_without_current_prices_the_view_has_the_rows_and_no_money(pricing) -> None:
+    shown = view(ListState(fixture("list"), pricing), {MILK: "חלב"}, images_of({}))
+
+    assert shown["branch"] is None
+    assert shown["total"] is None
+    assert shown["cheaper"] is None
+    assert [item["total"] for item in shown["items"]] == [None] * 4
+    assert by_id(shown)[MILK]["name"] == "חלב"
+    # A product nobody named yet goes by its id.
+    assert by_id(shown)[COFFEE]["name"] == COFFEE_PRODUCT
+
+
+def test_my_branch_being_the_cheapest_shows_no_cheaper_chip() -> None:
+    pricing = fixture("prices")
+    pricing["basket"]["cheapest"] = None
+    assert (
+        view(ListState(fixture("list"), pricing), {}, images_of({}))["cheaper"] is None
+    )
+
+    pricing["basket"]["cheapest"] = {
+        **fixture("prices")["basket"]["cheapest"],
+        "saving": "0.00",
+    }
+    assert (
+        view(ListState(fixture("list"), pricing), {}, images_of({}))["cheaper"] is None
+    )
+
+
+def test_a_list_gone_from_adifli_has_no_view() -> None:
+    assert view(None, {}, images_of({})) is None
+
+
+def test_the_view_carries_the_pictures_of_its_products() -> None:
+    shown = view(
+        ListState(fixture("list"), fixture("prices")),
+        {},
+        images_of({MILK_PRODUCT: PICTURE}),
+    )
+
+    assert by_id(shown)[MILK]["image"] == PICTURE
+    assert by_id(shown)[CANDLES]["image"] is None
+
+
+# ---- subscribing ----
+
+
+async def test_a_view_follows_a_poll_that_changed_the_list_and_only_that(
+    hass: HomeAssistant, api, entry, hass_ws_client, freezer
+) -> None:
+    await setup(hass, entry)
+    client = await hass_ws_client(hass)
+    await subscribed(client)
+
+    await tick(hass, freezer)
+    assert await nothing_more(client)
+
+    changed = items()
+    changed[0]["quantity"] = 3
+    adifli_has(api, changed)
+    await tick(hass, freezer)
+
+    assert by_id((await client.receive_json())["event"]["view"])[MILK]["amount"] == 3
+
+
+async def test_nothing_arrives_after_unsubscribing(
+    hass: HomeAssistant, api, entry, hass_ws_client, freezer
+) -> None:
+    await setup(hass, entry)
+    client = await hass_ws_client(hass)
+    await client.send_json_auto_id({"type": "adifli/list/subscribe", "entity_id": TODO})
+    subscription = (await client.receive_json())["id"]
+    assert (await client.receive_json())["event"]["view"]
+    await client.send_json_auto_id(
+        {"type": "unsubscribe_events", "subscription": subscription}
+    )
+    assert (await client.receive_json())["success"]
+
+    adifli_has(api, items()[:1])
+    await tick(hass, freezer)
+
+    assert await nothing_more(client)
+    assert not entry.runtime_data.card_ended
+
+
+async def test_a_reload_ends_the_subscription_and_a_new_one_works(
+    hass: HomeAssistant, api, entry, hass_ws_client
+) -> None:
+    await setup(hass, entry)
+    client = await hass_ws_client(hass)
+    await subscribed(client)
+
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert (await client.receive_json())["event"] == {"ended": True}
+    assert (await subscribed(client))["name"] == "קניות לשבוע"
+
+
+async def test_only_a_loaded_adifli_list_can_be_subscribed_to(
+    hass: HomeAssistant, api, entry, hass_ws_client
+) -> None:
+    await setup(hass, entry)
+    client = await hass_ws_client(hass)
+
+    for entity_id in ("sensor.qnyvt_lshbv_basket_at_my_branch", "todo.unknown"):
+        await client.send_json_auto_id(
+            {"type": "adifli/list/subscribe", "entity_id": entity_id}
+        )
+        answer = await client.receive_json()
+        assert not answer["success"]
+        assert answer["error"]["translation_key"] == "not_a_list"
+
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+    answer = await ask(client, "adifli/list/subscribe")
+    assert answer["error"]["translation_key"] == "cannot_connect"
+
+
+async def test_a_user_who_may_only_look_sees_the_list_and_changes_nothing(
+    hass: HomeAssistant, api, entry, hass_ws_client, hass_read_only_access_token
+) -> None:
+    await setup(hass, entry)
+    client = await hass_ws_client(hass, hass_read_only_access_token)
+
+    assert (await subscribed(client))["name"] == "קניות לשבוע"
+    for command, data in (
+        ("adifli/search", {"text": "קוטג"}),
+        ("adifli/add", {"product_id": COTTAGE}),
+        ("adifli/amount", {"item_id": MILK, "amount": 3}),
+    ):
+        answer = await ask(client, command, **data)
+        assert answer["error"]["code"] == "unauthorized", command
+    assert not writes(api)
+    assert not searches(api)
+
+
+# ---- searching ----
+
+
+async def test_a_search_gives_what_my_branch_sells_and_marks_what_is_on_the_list(
+    hass: HomeAssistant, api, entry, hass_ws_client
+) -> None:
+    await setup(hass, entry)
+    client = await hass_ws_client(hass)
+    api.post(
+        RESOLVE_URL,
+        json=found(
+            suggestion(
+                COTTAGE, "קוטג' 5%", brand="תנובה", size="250 גרם", imageUrl=PICTURE
+            ),
+            suggestion(MILK_PRODUCT, "חלב 3% 1 ליטר", imageUrl="http://not.safe/x.jpg"),
+            suggestion(CUCUMBERS, "מלפפונים"),
+        ),
+    )
+
+    answer = await ask(client, "adifli/search", text="  קוטג  ")
+
+    assert searches(api) == [{"text": "קוטג", "branchId": "osher-ad-segula"}]
+    assert answer["result"]["products"] == [
+        {
+            "id": COTTAGE,
+            "name": "קוטג' 5%",
+            "brand": "תנובה",
+            "size": "250 גרם",
+            "image": PICTURE,
+            "by_weight": False,
+            "on_list": False,
+        },
+        {
+            "id": MILK_PRODUCT,
+            "name": "חלב 3% 1 ליטר",
+            "brand": None,
+            "size": None,
+            # Only an https link is a picture.
+            "image": None,
+            "by_weight": False,
+            "on_list": True,
+        },
+        {
+            "id": CUCUMBERS,
+            "name": "מלפפונים",
+            "brand": None,
+            "size": None,
+            "image": None,
+            "by_weight": True,
+            "on_list": False,
+        },
+    ]
+
+
+@pytest.mark.parametrize("text", ["קו", " א ", "x" * 121])
+async def test_words_too_short_or_too_long_are_not_searched(
+    hass: HomeAssistant, api, entry, hass_ws_client, text
+) -> None:
+    await setup(hass, entry)
+
+    answer = await ask(await hass_ws_client(hass), "adifli/search", text=text)
+
+    assert answer["error"]["translation_key"] == "search_length"
+    assert not searches(api)
+
+
+async def test_the_searches_of_a_minute_have_a_limit(
+    hass: HomeAssistant, api, entry, hass_ws_client, freezer
+) -> None:
+    await setup(hass, entry)
+    client = await hass_ws_client(hass)
+    api.post(RESOLVE_URL, json=found())
+
+    for _ in range(SEARCHES_A_MINUTE):
+        assert (await ask(client, "adifli/search", text="קוטג"))["success"]
+    answer = await ask(client, "adifli/search", text="קוטג")
+
+    assert answer["error"]["translation_key"] == "slow_down"
+    assert len(searches(api)) == SEARCHES_A_MINUTE
+
+    freezer.tick(timedelta(seconds=61))
+    assert (await ask(client, "adifli/search", text="קוטג"))["success"]
+
+
+@pytest.mark.parametrize(
+    ("status", "key"), [(503, "cannot_connect"), (429, "cannot_connect")]
+)
+async def test_a_search_adifli_does_not_answer_says_why(
+    hass: HomeAssistant, api, entry, hass_ws_client, status, key
+) -> None:
+    await setup(hass, entry)
+    api.post(RESOLVE_URL, status=status)
+
+    answer = await ask(await hass_ws_client(hass), "adifli/search", text="קוטג")
+
+    assert answer["error"]["translation_key"] == key
+    assert answer["error"]["translation_domain"] == DOMAIN
+
+
+async def test_a_search_on_an_ended_connection_asks_to_reconnect(
+    hass: HomeAssistant, api, entry, hass_ws_client
+) -> None:
+    await setup(hass, entry)
+    api.post(RESOLVE_URL, status=401)
+
+    answer = await ask(await hass_ws_client(hass), "adifli/search", text="קוטג")
+
+    assert answer["error"]["translation_key"] == "connection_ended"
+    assert [
+        flow["context"]["source"]
+        for flow in entry.async_get_active_flows(hass, {SOURCE_REAUTH})
+    ] == [SOURCE_REAUTH]
+
+
+# ---- adding ----
+
+
+async def searched(client, api, *products: dict) -> None:
+    api.post(RESOLVE_URL, json=found(*products))
+    assert (await ask(client, "adifli/search", text="קוטג"))["success"]
+
+
+async def test_a_tapped_product_is_added_once_named_and_pictured_at_once(
+    hass: HomeAssistant, api, entry, hass_ws_client
+) -> None:
+    await setup(hass, entry)
+    client = await hass_ws_client(hass)
+    await subscribed(client)
+    await searched(client, api, suggestion(COTTAGE, "קוטג' 5%", imageUrl=PICTURE))
+    new = {**items()[0], "id": NEW_ITEM, "exactProductId": COTTAGE, "quantity": 1}
+    api.post(ITEMS_URL, json=new)
+    # Read once before the add, then with the new item.
+    api.clear_requests()
+    api.post(ITEMS_URL, json=new)
+    reads = iter([items(), [*items(), new], [*items(), new]])
+
+    async def the_list(method, url, data):
+        return AiohttpClientMockResponse(
+            method, url, json={**fixture("list"), "items": next(reads)}
+        )
+
+    api.get(LIST_URL, side_effect=the_list)
+    # Adifli prices every item of the list; this one it cannot name yet.
+    pricing = fixture("prices")
+    pricing["items"].append(
+        {
+            "itemId": NEW_ITEM,
+            "nameHe": None,
+            "myBranch": None,
+            "unpricedReason": "not_at_my_branch",
+            "cheaperNearby": None,
+        }
+    )
+    api.get(PRICES_URL, json=pricing)
+
+    await client.send_json_auto_id(
+        {"type": "adifli/add", "entity_id": TODO, "product_id": COTTAGE}
+    )
+    # The view of the list read again, and the answer.
+    messages = [await client.receive_json() for _ in range(2)]
+
+    assert [m["success"] for m in messages if m["type"] == "result"] == [True]
+    assert writes(api) == [
+        ("POST", ITEMS_URL, {"exactProductId": COTTAGE, "quantity": 1})
+    ]
+    shown = next(m["event"]["view"] for m in messages if m["type"] == "event")
+    # The search's name and picture, at once.
+    assert by_id(shown)[NEW_ITEM]["name"] == "קוטג' 5%"
+    assert by_id(shown)[NEW_ITEM]["image"] == PICTURE
+
+
+async def test_a_product_by_weight_is_added_as_one_kilo(
+    hass: HomeAssistant, api, entry, hass_ws_client
+) -> None:
+    await setup(hass, entry)
+    client = await hass_ws_client(hass)
+    await searched(client, api, suggestion(CUCUMBERS, "מלפפונים"))
+    api.post(
+        ITEMS_URL,
+        json={**items()[1], "id": NEW_ITEM, "exactProductId": CUCUMBERS},
+    )
+
+    assert (await ask(client, "adifli/add", product_id=CUCUMBERS))["success"]
+
+    assert writes(api) == [
+        ("POST", ITEMS_URL, {"exactProductId": CUCUMBERS, "estimatedWeightKg": "1"})
+    ]
+
+
+async def test_a_product_already_to_buy_is_not_added_again(
+    hass: HomeAssistant, api, entry, hass_ws_client
+) -> None:
+    await setup(hass, entry)
+    client = await hass_ws_client(hass)
+    await searched(client, api, suggestion(MILK_PRODUCT, "חלב 3% 1 ליטר"))
+
+    assert (await ask(client, "adifli/add", product_id=MILK_PRODUCT))["success"]
+
+    assert not writes(api)
+
+
+async def test_a_product_bought_before_is_unticked_not_added(
+    hass: HomeAssistant, api, entry, hass_ws_client
+) -> None:
+    await setup(hass, entry)
+    client = await hass_ws_client(hass)
+    await searched(client, api, suggestion(COFFEE_PRODUCT, "קפה נמס 200 גרם"))
+    bought = items()
+    bought[3]["done"] = True
+    api.clear_requests()
+    api.get(LIST_URL, json={**fixture("list"), "items": bought})
+    api.get(PRICES_URL, json=fixture("prices"))
+    api.patch(f"{ITEMS_URL}/{COFFEE}", json=items()[3])
+
+    assert (await ask(client, "adifli/add", product_id=COFFEE_PRODUCT))["success"]
+
+    assert writes(api) == [("PATCH", f"{ITEMS_URL}/{COFFEE}", {"done": False})]
+
+
+async def test_a_product_no_search_found_is_refused_without_a_request(
+    hass: HomeAssistant, api, entry, hass_ws_client
+) -> None:
+    await setup(hass, entry)
+
+    answer = await ask(await hass_ws_client(hass), "adifli/add", product_id=COTTAGE)
+
+    assert answer["error"]["translation_key"] == "refused"
+    assert not writes(api)
+
+
+async def test_an_add_adifli_refuses_says_so_and_reads_the_list_again(
+    hass: HomeAssistant, api, entry, hass_ws_client
+) -> None:
+    await setup(hass, entry)
+    client = await hass_ws_client(hass)
+    await searched(client, api, suggestion(COTTAGE, "קוטג' 5%", imageUrl=PICTURE))
+    api.post(ITEMS_URL, status=409)
+    reads = len([call for call in api.mock_calls if str(call[1]) == LIST_URL])
+
+    answer = await ask(client, "adifli/add", product_id=COTTAGE)
+
+    assert answer["error"]["translation_key"] == "refused"
+    # Once before the add, once after it failed.
+    assert len([c for c in api.mock_calls if str(c[1]) == LIST_URL]) == reads + 2
+    assert entry.runtime_data.images.of(COTTAGE) is None
+
+
+# ---- amounts ----
+
+
+async def test_an_amount_is_a_quantity_or_a_weight_by_the_item(
+    hass: HomeAssistant, api, entry, hass_ws_client
+) -> None:
+    await setup(hass, entry)
+    client = await hass_ws_client(hass)
+    api.patch(f"{ITEMS_URL}/{MILK}", json=items()[0])
+    api.patch(f"{ITEMS_URL}/{TOMATOES}", json=items()[1])
+    api.patch(f"{ITEMS_URL}/{CANDLES}", json=items()[2])
+
+    assert (await ask(client, "adifli/amount", item_id=MILK, amount=3))["success"]
+    assert (await ask(client, "adifli/amount", item_id=TOMATOES, amount=0.5))["success"]
+    assert (await ask(client, "adifli/amount", item_id=TOMATOES, amount=2))["success"]
+    assert (await ask(client, "adifli/amount", item_id=CANDLES, amount=4))["success"]
+
+    assert writes(api) == [
+        ("PATCH", f"{ITEMS_URL}/{MILK}", {"quantity": 3}),
+        ("PATCH", f"{ITEMS_URL}/{TOMATOES}", {"estimatedWeightKg": "0.5"}),
+        ("PATCH", f"{ITEMS_URL}/{TOMATOES}", {"estimatedWeightKg": "2"}),
+        ("PATCH", f"{ITEMS_URL}/{CANDLES}", {"quantity": 4}),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("item_id", "amount"),
+    [
+        (MILK, 0),
+        (MILK, 100),
+        (MILK, 1.5),
+        (TOMATOES, 0),
+        (TOMATOES, 100),
+        (TOMATOES, -1),
+    ],
+)
+async def test_an_amount_out_of_range_is_refused_without_a_request(
+    hass: HomeAssistant, api, entry, hass_ws_client, item_id, amount
+) -> None:
+    await setup(hass, entry)
+
+    answer = await ask(
+        await hass_ws_client(hass), "adifli/amount", item_id=item_id, amount=amount
+    )
+
+    assert answer["error"]["translation_key"] == "refused"
+    assert not writes(api)
+
+
+async def test_an_amount_for_an_item_that_is_gone_says_so(
+    hass: HomeAssistant, api, entry, hass_ws_client
+) -> None:
+    await setup(hass, entry)
+    client = await hass_ws_client(hass)
+
+    answer = await ask(client, "adifli/amount", item_id=NEW_ITEM, amount=2)
+    assert answer["error"]["translation_key"] == "item_gone"
+    assert not writes(api)
+
+    # Removed in the app since the last poll.
+    api.patch(f"{ITEMS_URL}/{MILK}", status=404)
+    answer = await ask(client, "adifli/amount", item_id=MILK, amount=2)
+    assert answer["error"]["translation_key"] == "item_gone"
+
+
+# ---- pictures ----
+
+
+def barcode_search(api, answers: dict[str, dict | int]) -> None:
+    """Answer a search for a barcode with its product, or with a status."""
+
+    async def answer(method, url, data):
+        result = answers.get(data["text"], found())
+        if isinstance(result, int):
+            return AiohttpClientMockResponse(method, url, status=result)
+        return AiohttpClientMockResponse(method, url, json=result)
+
+    api.post(RESOLVE_URL, side_effect=answer)
+
+
+async def looked(hass: HomeAssistant) -> None:
+    """Let a round of picture searches run to its end."""
+    with patch.object(images, "APART", 0):
+        await hass.async_block_till_done(wait_background_tasks=True)
+
+
+@pytest.mark.pictures
+async def test_products_on_the_list_get_their_pictures_by_barcode_once(
+    hass: HomeAssistant, api, entry, hass_ws_client, freezer
+) -> None:
+    barcode_search(
+        api,
+        {
+            "7290000000008": found(
+                suggestion(
+                    "gtin:7290000000009:each", "אחר", imageUrl=PICTURE + "?other"
+                ),
+                suggestion(MILK_PRODUCT, "חלב 3% 1 ליטר", imageUrl=PICTURE),
+            ),
+            "2000000000015": found(suggestion(TOMATOES_PRODUCT, "עגבניות")),
+            "7290000000053": found(
+                suggestion(COFFEE_PRODUCT, "קפה", imageUrl="http://not.safe/x.jpg")
+            ),
+        },
+    )
+    with patch.object(images, "APART", 0):
+        await setup(hass, entry)
+        await looked(hass)
+
+    # All the catalog, not My Branch: the coffee is not sold there.
+    assert sorted(searches(api), key=lambda body: body["text"]) == [
+        {"text": "2000000000015"},
+        {"text": "7290000000008"},
+        {"text": "7290000000053"},
+    ]
+    shown = by_id(await subscribed(await hass_ws_client(hass)))
+    assert shown[MILK]["image"] == PICTURE
+    assert shown[TOMATOES]["image"] is None
+    assert shown[COFFEE]["image"] is None
+
+    # Found or not, none is asked about again with the next polls.
+    with patch.object(images, "APART", 0):
+        await tick(hass, freezer)
+        await looked(hass)
+        await tick(hass, freezer, days=29)
+        await looked(hass)
+    assert len(searches(api)) == 3
+
+    # After 30 days the ones without a picture are.
+    with patch.object(images, "APART", 0):
+        await tick(hass, freezer, days=2)
+        await looked(hass)
+    assert sorted(body["text"] for body in searches(api)[3:]) == [
+        "2000000000015",
+        "7290000000053",
+    ]
+
+
+@pytest.mark.pictures
+async def test_a_new_picture_reaches_a_card_that_is_open(
+    hass: HomeAssistant, api, entry, hass_ws_client
+) -> None:
+    release = asyncio.Event()
+
+    async def slow(method, url, data):
+        await release.wait()
+        return AiohttpClientMockResponse(
+            method,
+            url,
+            json=found(suggestion(MILK_PRODUCT, "חלב", imageUrl=PICTURE))
+            if data["text"] == "7290000000008"
+            else found(),
+        )
+
+    api.post(RESOLVE_URL, side_effect=slow)
+    with patch.object(images, "APART", 0):
+        # The poll does not wait for the search: setup ends while it hangs.
+        await setup(hass, entry)
+        client = await hass_ws_client(hass)
+        assert by_id(await subscribed(client))[MILK]["image"] is None
+
+        release.set()
+        await looked(hass)
+
+    assert (
+        by_id((await client.receive_json())["event"]["view"])[MILK]["image"] == PICTURE
+    )
+
+
+@pytest.mark.pictures
+async def test_a_search_that_fails_ends_the_round_and_waits_a_day(
+    hass: HomeAssistant, api, entry, freezer
+) -> None:
+    barcode_search(api, {"2000000000015": 503})
+    with patch.object(images, "APART", 0):
+        await setup(hass, entry)
+        await looked(hass)
+
+        # Sorted by id, the tomatoes are first: the round stopped there.
+        assert [body["text"] for body in searches(api)] == ["2000000000015"]
+        assert entry.runtime_data.last_update_success
+
+        # The next poll goes on with the others, not with the one that failed.
+        await tick(hass, freezer)
+        await looked(hass)
+        assert [body["text"] for body in searches(api)[1:]] == [
+            "7290000000008",
+            "7290000000053",
+        ]
+
+        await tick(hass, freezer, hours=25)
+        await looked(hass)
+    assert [body["text"] for body in searches(api)[3:]] == ["2000000000015"]
+
+
+@pytest.mark.pictures
+async def test_pictures_survive_a_restart_and_a_news_save_and_leave_with_the_product(
+    hass: HomeAssistant, api, entry, hass_storage, freezer
+) -> None:
+    barcode_search(
+        api, {"7290000000008": found(suggestion(MILK_PRODUCT, "חלב", imageUrl=PICTURE))}
+    )
+    with patch.object(images, "APART", 0):
+        await setup(hass, entry)
+        await looked(hass)
+        await entry.runtime_data.news._save()
+        asked = len(searches(api))
+
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        await looked(hass)
+
+        assert entry.runtime_data.images.of(MILK_PRODUCT) == PICTURE
+        assert len(searches(api)) == asked
+
+        # A list that answers 404 keeps its pictures.
+        api.clear_requests()
+        api.get(LIST_URL, status=404)
+        await tick(hass, freezer)
+        await looked(hass)
+        assert entry.runtime_data.images.of(MILK_PRODUCT) == PICTURE
+
+        # The milk is off the list: its picture goes.
+        adifli_has(api, items()[1:])
+        barcode_search(api, {})
+        await tick(hass, freezer)
+        await looked(hass)
+    assert entry.runtime_data.images.of(MILK_PRODUCT) is None
+    assert MILK_PRODUCT not in hass_storage[f"{DOMAIN}.{entry.entry_id}.images"]["data"]
+
+    api.post("https://api.adifli.co.il/v1/auth/logout", status=204)
+    await hass.config_entries.async_remove(entry.entry_id)
+    await hass.async_block_till_done()
+    assert f"{DOMAIN}.{entry.entry_id}.images" not in hass_storage
+
+
+@pytest.mark.pictures
+async def test_a_product_without_a_barcode_is_never_searched(
+    hass: HomeAssistant, api, entry
+) -> None:
+    listed = items()[:1]
+    listed[0]["exactProductId"] = "chain:osher-ad:4411:each"
+    adifli_has(api, listed)
+    barcode_search(api, {})
+
+    with patch.object(images, "APART", 0):
+        await setup(hass, entry)
+        await looked(hass)
+
+    assert not searches(api)
+
+
+async def test_setup_without_the_card_in_use_still_loads(hass: HomeAssistant) -> None:
+    assert await async_setup_component(hass, DOMAIN, {})

@@ -123,6 +123,7 @@ sensors unavailable after 2 misses.
 | v0.2 | Todo writes (add, tick, edit, move, remove; added items are free text), two-way sync by polling | Done 8 Dec 2026: add, tick and remove from Home Assistant show in the app |
 | v0.3 | Pick the exact product for a free-text item (below) | Built 8 Dec 2026; Configure offers the items on the Pi, a real pick is the owner's to try |
 | v0.4 | Price alert / promotion events, a notification blueprint (below) | Done 8 Dec 2026: on the Pi nothing fired at install, and a promotion taken out of the store fired once after a restart. The blueprint and the alert event are covered by tests only (the account has no alert) |
+| v0.5 | A dashboard card: prices, pictures, search and add, amounts (below) | Built 9 Dec 2026 |
 | v1.0 | Brand images in the integration, a release, HACS default PR (below) | Icon and release v0.4.0 done 8 Dec 2026; the owner's `hacs/default` PR is what is left |
 
 HACS default needs: public repo, GitHub releases, hassfest and HACS actions
@@ -452,6 +453,228 @@ A real promotion cannot be made to start on demand.
   only avoids the churn.
 - The blueprint's text for a met alert: product, price, "/ kg" when by
   weight, and the chain and branch when known.
+
+## v0.5: the Adifli card
+
+The owner's ask (9 Dec 2026): a nice list in Home Assistant with prices,
+pictures and search. Plan rev 3, after reviews of 6 and 8.
+
+### What the user sees
+
+A dashboard card, "Adifli list", in the card picker. Its only setting is the
+list (an Adifli to-do entity). Nothing to add under Resources.
+
+- Top: the list's name, the total at My Branch with the chain's name, and,
+  when another branch nearby is cheaper, one chip: "₪3.20 less at רמי לוי".
+- A search field, "Add a product". Enter (or the search button) shows up to
+  10 products, each with its picture, name, brand and size. A tap adds the
+  product and closes the results. A product already on the list shows a
+  tick. The last row adds the typed words as they are, without a product.
+- To buy: each row has a checkbox, the picture, the name, the amount with
+  − and +, and the row's total at My Branch. A promotion shows as a chip with
+  its text. At amount 1 the − is a bin and removes the item.
+- A free-text row has a basket icon and no price.
+- Bought: one folded line, "Bought (3)"; open, a tap unticks, and "Clear"
+  removes them all.
+- English and Hebrew, by the language of the Home Assistant user; right to
+  left with it, prices kept left to right. Colors come from the theme, so
+  light and dark both work.
+
+Search results carry no price: the catalog search does not give one. The
+price shows on the row once the product is on the list (priced at once).
+The owner is told this plainly.
+
+### How
+
+- **Served by the integration.** New `async_setup` (with `CONFIG_SCHEMA =
+  cv.config_entry_only_config_schema(DOMAIN)`) registers
+  `/adifli/adifli-list-card.js` as a static path (the file is
+  `custom_components/adifli/www/adifli-list-card.js`, `cache_headers=False`)
+  and the websocket commands. `manifest.json` gains `dependencies: ["http",
+  "websocket_api"]` and `after_dependencies: ["frontend"]`: `frontend` as a
+  hard dependency would need the `hass_frontend` package in the tests. When
+  `"frontend" in hass.config.components`, `frontend.add_extra_js_url(hass, "<path>?v=<manifest
+  version>")` makes every dashboard load the card; the version is bumped with
+  every change to the JS (a test compares the version in the JS file's first
+  line with the manifest's).
+- **One file, no build, no library.** A plain custom element with a shadow
+  root, `ha-card` and `ha-icon` from Home Assistant, theme CSS variables.
+  Data reaches the page through `textContent` and attributes only, never
+  `innerHTML`. Pictures: fixed 48 px box, `loading="lazy"`,
+  `referrerpolicy="no-referrer"`, empty `alt` (the name is next to it), the
+  basket icon on `error`. Buttons carry `aria-label`s. It registers in
+  `window.customCards`, gives `getStubConfig` (the first entity whose
+  `hass.entities[id].platform` is `adifli` in the `todo` domain),
+  `getConfigForm` (an entity selector, `integration: adifli, domain: todo`),
+  `getCardSize` and `getGridOptions`. These are checked on the Pi
+  (2026.1.1), the oldest supported version.
+- **The card's life.** It subscribes in `connectedCallback` (once it has
+  `hass` and a config) and unsubscribes in `disconnectedCallback`, also when
+  the subscribe answer is still on its way. A new `hass` object does not
+  render anything: the card renders on a new view, on its own actions and
+  when the entity's availability changes. When the subscription ends (the
+  backend says `{"ended": true}` on unload) or subscribing fails, the card
+  shows the list as "not available" and subscribes again when the entity is
+  available again, trying at most once in 5 seconds. It subscribes with
+  `resubscribe: false` and does it itself on the connection's `ready` event
+  through the same retry, because after a restart the websocket is back
+  before the entry is loaded. Checked on the Pi by restarting Home
+  Assistant with the card open.
+- **Websocket commands** (`card.py`), each with `entity_id` of an Adifli
+  to-do entity, resolved through the entity registry to its loaded entry and
+  list; any other entity, or an entry not loaded, is an error. `subscribe`
+  needs read permission on the entity, the others control permission
+  (`user.permissions.check_entity`), as the to-do services do.
+  - `adifli/list/subscribe`: the list's view now and after a coordinator
+    update that changed it (an equal view is not sent again); `{"ended":
+    true}` when the entry unloads; unsubscribing removes the listener. The
+    view is built by one pure function, `view(state, names, images)`:
+    `{name, branch, total, priced, of, cheaper: {chain, saving} | null,
+    items: [{id, name, done, amount, by_weight, product, image, total,
+    promotion}]}`. Money is a string as Adifli gives it; the card adds ₪.
+    No list state goes into entity attributes (the recorder limit).
+  - `adifli/search` `{text}`: the picker's search, moved from the options
+    flow into `coordinator.search(list_id, text)` and used by both: My
+    Branch only while its prices are current, all the catalog when the
+    branch is unknown to it. Answers `{products: [{id, name, brand, size,
+    image, by_weight, on_list}]}`. The coordinator keeps the products it
+    found in memory (the last 200, by id), so an add knows the name, unit
+    and picture. At most 20 searches a minute per entry; more is the error
+    `slow_down`, with no request (the search has a paid fallback with caps
+    per account).
+  - `adifli/add` `{product_id}`: a product from a search; one not found
+    there is an error. The list is read first: the product already on it and
+    unticked changes nothing; ticked, it is unticked; otherwise it is added
+    as `exactProductId` with `quantity: 1`, or `estimatedWeightKg: "1"` for
+    a product by weight. Its picture goes into the picture store.
+  - `adifli/amount` `{item_id, amount}`: `quantity` 1 to 99 for a product by
+    unit or a free-text item, `estimatedWeightKg` for one by weight (the
+    card steps by 0.5 kg, from 0.5). The card shows the new amount at once
+    and sends only the last value, 600 ms after the last tap. Until that
+    write answers, the row shows the pending amount whatever views arrive.
+    When it fails, the card draws the row again from the last view it got
+    (an equal view is not sent twice, so it cannot wait for one). A card
+    taken off the page sends a pending amount at once.
+  - `add` and `amount` write through `coordinator.write(...)`: today's
+    `AdifliTodoList._change` (error to translation key, reauth on 401, a
+    refresh after success and after failure), moved to the coordinator and
+    used by the to-do entity too.
+  - Tick, untick, remove, clear bought, and "add as typed" are the existing
+    to-do services (`todo.update_item`, `todo.remove_item`,
+    `todo.remove_completed_items`, `todo.add_item`), called by the card with
+    the item's id through `hass.callService`. No second write path, and
+    Home Assistant shows their failures itself.
+  - A failed `search`, `add` or `amount` carries its `translation_key`
+    (`item_gone`, `cannot_connect`, `refused`, `connection_ended`,
+    `slow_down`). The card loads the integration's `exceptions` texts
+    (`hass.loadBackendTranslation("exceptions", "adifli")`) and shows the
+    text for the key as a Home Assistant toast, or the error's own message
+    when it has none.
+  - A search answer that arrives after a newer search was sent is dropped.
+    While an add is on its way the results do not take a second tap; they
+    close on the add's answer (an add that changed nothing sends no view),
+    and stay open with the typed words when it fails.
+- **Pictures.** `images.py`: product id → picture link or "none, checked on
+  <date>", in its own store file `adifli.<entry id>.images` (the news store
+  is rewritten whole on every save), removed with the entry. It holds only
+  products that are on a selected list: after a successful poll, ids on no
+  list are dropped (a list that answered 404 keeps its pictures until it is
+  taken out of the selection). Filled two ways:
+  1. `adifli/add` saves the picture the search gave;
+  2. for a product on a list with no entry: one search for its barcode (the
+     digits of `gtin:<digits>:…`; checked live on 9 Dec 2026: the catalog
+     finds the product itself), over all the catalog, not My Branch. The
+     result with the same id gives the link; no such result is "none". It
+     runs as one background task of the entry, started after a poll when
+     products are missing and none is running: it goes through them one
+     after another, 2 seconds apart, so a 40-item list has its pictures in
+     a few minutes. Never inside the poll, never for an id that is not a
+     `gtin`. "None" is not tried again for 30 days; a failed search stops
+     the round and the product waits a day. These searches do not count in
+     the card's 20 a minute. A barcode the catalog does not know may reach
+     the paid fallback once: accepted, since the id came from the catalog
+     and the 30 days bound it.
+  Only `https` links are kept. A new picture is a changed view, so
+  subscribers get it.
+- **Texts.** The card's own small English and Hebrew tables in the JS file
+  (Home Assistant does not load an integration's texts for custom cards,
+  except the `exceptions` asked for above).
+
+### Not in v0.5
+
+- "Pick product" for a free-text row in the card: it stays in Configure
+  (v0.3). It would be a fourth kind of action on the card; ask after use.
+- Prices in search results, and the cheaper branch per row: the first needs
+  a price route for products that are not on a list.
+- A picture field on the server's price read, which would replace the
+  barcode search. It is a change to a `.strict()` contract that the phone
+  apps parse, and a production deploy.
+- Drag to reorder (the standard to-do card does it), notes editing, price
+  alerts in the card.
+- A build step, Lit, or a second card.
+
+### Tests
+
+Network faked only, as before.
+
+- `async_setup` serves the JS file at the path; with `frontend` in
+  `hass.config.components` and a `UrlManager` under
+  `hass.data[DATA_EXTRA_MODULE_URL]` (the package itself is not installed
+  for the tests) the extra URL carries the manifest's version, without it
+  nothing fails; the
+  JS file's version line equals the manifest's.
+- `view`: a product by unit, one by weight, a free-text item, a ticked item,
+  a promotion, no prices yet (`pricing` None), My Branch not current, a
+  cheaper branch, a list gone from Adifli.
+- `subscribe`: the view arrives at once and again after a poll that changed
+  the list, not after one that did not; nothing is sent after unsubscribe;
+  a reload of the entry sends `ended` and a new subscription works; an
+  entity of another integration, an unknown one, an unloaded entry and a
+  user without permission are errors.
+- `search`: branch rule and fallback (the options-flow tests keep passing on
+  the shared function), `on_list`, 2 characters refused without a request,
+  the 21st search in a minute refused without a request, 503 and 429 as
+  errors with their keys, 401 starts reauth.
+- `add`: by unit, by weight, a product not from a search, one already on the
+  list (nothing written), one ticked (unticked), 409 full list, the list
+  read again afterwards, the picture saved.
+- `amount`: quantity, weight, out of range refused without a request, an
+  item gone.
+- The to-do tests keep passing on the moved `write`.
+- Pictures: the barcode search runs without a branch, once per product, one
+  round at a time, outside the poll (a slow search does not delay it); a
+  miss waits 30 days, a failure ends the round and waits a day; a 404 list
+  keeps its pictures; a non-`gtin` id is never searched; a failing search
+  leaves the poll successful; a product off the lists is dropped; the store
+  survives a restart and a news save, and is removed with the entry; a
+  non-https link is dropped.
+- The three text files keep the same keys.
+- The card, in CI: `tests/card/harness.html` loads the JS as a classic
+  script (it has no imports; `file://` blocks modules) with a fake `hass`
+  and asserts in the page; `tests/card/run.sh` runs it in headless Chrome
+  (on the runner already) with `--dump-dom` and fails unless the page's
+  result element says all passed. It asserts: rows, total and chip render from a view; a tick calls
+  `todo.update_item` with the item's id; the bin calls `todo.remove_item`;
+  three quick + taps send one `adifli/amount` with the last value, a view
+  arriving meanwhile does not change the amount shown, a failed amount
+  shows the old one again, and a card removed with a pending amount sends
+  it; the connection's `ready` leads to a new subscription; Enter
+  sends one `adifli/search`, a tap on a result one `adifli/add`, and a late
+  answer of an older search is not shown; removing the card unsubscribes,
+  also before the subscribe answer; `ended` leads to a new subscription; a
+  product named `<img src=x onerror=...>` shows as text; a picture that
+  fails shows the basket; Hebrew sets `dir="rtl"`; both text tables have
+  the same keys. `validate.yml` gains this step.
+- Looked at by eye, not asserted: screenshots of the harness in English and
+  Hebrew, light and dark, at 360 px and 500 px.
+
+### Done when
+
+The tests, the card run, ruff and hassfest pass; the screenshots look
+right; on the Pi (2026.1.1) the card is in the picker with its entity
+selector, shows the real list with a picture and a price, a search adds a
+product and it is removed again, at phone width; no errors in the log;
+release v0.5.0.
 
 ## v1.0: ready for the HACS list
 
