@@ -317,6 +317,9 @@ async def test_picking_a_product_puts_it_in_the_items_place_with_amount_and_note
     ]
     # Back on the first step for the next item.
     assert (step["step_id"], step["errors"]) == ("init", {})
+    # The card offers this milk for the next item written the same way.
+    remembered = entry.runtime_data.habits.pick_for(items()[0]["householdProductName"])
+    assert remembered["id"] == MILK_3
 
 
 async def test_a_product_by_weight_gets_one_kilo_when_the_item_had_no_weight(

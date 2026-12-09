@@ -177,6 +177,26 @@ async def test_the_view_has_the_rows_with_prices_and_the_totals(
         "priced": 2,
         "of": 3,
         "cheaper": {"chain": "רמי לוי", "saving": "1.75"},
+        # The same two items at both: the second row is the chip's branch,
+        # 24.85 less 1.75.
+        "branches": [
+            {
+                "chain": "אושר עד",
+                "branch": "פתח תקווה — סגולה",
+                "total": "24.85",
+                "priced": 2,
+                "of": 2,
+                "mine": True,
+            },
+            {
+                "chain": "רמי לוי",
+                "branch": "בני ברק",
+                "total": "23.10",
+                "priced": 2,
+                "of": 2,
+                "mine": False,
+            },
+        ],
     }
     assert [item["id"] for item in shown["items"]] == [MILK, TOMATOES, CANDLES, COFFEE]
     rows = by_id(shown)
@@ -190,6 +210,8 @@ async def test_the_view_has_the_rows_with_prices_and_the_totals(
         "image": None,
         "total": "13.00",
         "promotion": "2 ב-10 ₪",
+        "cheaper": {"chain": "רמי לוי", "difference": "1.20", "price": "11.80"},
+        "remembered": None,
     }
     assert rows[TOMATOES]["amount"] == 1.5
     assert rows[TOMATOES]["by_weight"] is True
@@ -202,6 +224,14 @@ async def test_the_view_has_the_rows_with_prices_and_the_totals(
     assert rows[CANDLES]["total"] is None
     # A product My Branch does not sell has no price there.
     assert rows[COFFEE]["total"] is None
+    # It says where it is sold, and for how much: there is no difference.
+    assert rows[COFFEE]["cheaper"] == {
+        "chain": "רמי לוי",
+        "difference": None,
+        "price": "24.90",
+    }
+    assert rows[TOMATOES]["cheaper"] is None
+    assert rows[CANDLES]["cheaper"] is None
 
 
 def test_a_ticked_item_shows_no_price_even_when_adifli_prices_it() -> None:
@@ -212,6 +242,8 @@ def test_a_ticked_item_shows_no_price_even_when_adifli_prices_it() -> None:
 
     assert by_id(shown)[MILK]["total"] is None
     assert by_id(shown)[MILK]["promotion"] is None
+    # Nor where it is cheaper: it is bought.
+    assert by_id(shown)[MILK]["cheaper"] is None
 
 
 def images_of(known: dict[str, str]):
@@ -1081,3 +1113,277 @@ async def test_a_picked_product_is_named_at_once(
 
     # No price read named it: the search's name stands in.
     assert by_id(await subscribed(client))[created]["name"] == "קוטג' 5%"
+
+
+# ---- branches ----
+
+
+def other_branch(name: str, prices: list[str | None]) -> dict:
+    there = fixture("prices")["branches"][1]
+    return {
+        **there,
+        "branch": {**there["branch"], "id": name, "branchName": name},
+        "prices": prices,
+    }
+
+
+def branches_of(pricing: dict) -> list[tuple]:
+    shown = view(ListState(fixture("list"), pricing), {}, images_of({}))
+    return [
+        (row["branch"], row["total"], row["priced"], row["of"])
+        for row in shown["branches"]
+    ]
+
+
+def test_branches_are_my_branch_then_the_complete_cheapest_first_then_the_partial() -> (
+    None
+):
+    pricing = fixture("prices")
+    mine, rami = pricing["branches"]
+    pricing["branches"] = [
+        mine,
+        other_branch("only milk", ["9.00", None, None, None]),
+        other_branch("dear", ["14.00", "12.00", None, None]),
+        rami,
+        other_branch("neither", [None, None, None, "20.00"]),
+    ]
+
+    assert branches_of(pricing) == [
+        ("פתח תקווה — סגולה", "24.85", 2, 2),
+        ("בני ברק", "23.10", 2, 2),
+        ("dear", "26.00", 2, 2),
+        # Cheaper on paper, but it lacks the tomatoes.
+        ("only milk", "9.00", 1, 2),
+    ]
+
+
+def test_at_most_8_branches_and_none_without_a_basket_at_my_branch() -> None:
+    pricing = fixture("prices")
+    mine = pricing["branches"][0]
+    pricing["branches"] = [
+        *(
+            other_branch(f"b{n:02d}", [f"{20 - n}.00", "1.00", None, None])
+            for n in range(12)
+        ),
+        mine,
+    ]
+
+    shown = branches_of(pricing)
+
+    assert len(shown) == 8
+    assert shown[0][0] == "פתח תקווה — סגולה"
+    # The cheapest of the others is next.
+    assert shown[1][:2] == ("b11", "10.00")
+
+    pricing["basket"]["myBranch"] = None
+    assert branches_of(pricing) == []
+
+
+def test_branches_of_one_total_are_the_nearer_first_then_by_id() -> None:
+    def at(name: str, meters: int, prices: list[str | None]) -> dict:
+        there = other_branch(name, prices)
+        return {**there, "branch": {**there["branch"], "distanceMeters": meters}}
+
+    pricing = fixture("prices")
+    mine = pricing["branches"][0]
+    pricing["branches"] = [
+        mine,
+        at("far", 900, ["9.00", "1.00", None, None]),
+        at("b", 300, ["9.00", "1.00", None, None]),
+        at("a", 300, ["5.00", "5.00", None, None]),
+        at("near", 100, ["9.50", "0.50", None, None]),
+        at("nine", 5000, ["8.00", "1.00", None, None]),
+    ]
+
+    # As the server settles `cheapest`, so the chip and the second row agree.
+    # And 9.00 is less than 10.00: totals are compared as money, not text.
+    assert [row[:2] for row in branches_of(pricing)[1:]] == [
+        ("nine", "9.00"),
+        ("near", "10.00"),
+        ("a", "10.00"),
+        ("b", "10.00"),
+        ("far", "10.00"),
+    ]
+
+
+# ---- remembered picks ----
+
+
+def free_text(item_id: str, name: str, **fields) -> dict:
+    return {
+        **items()[2],
+        "id": item_id,
+        "householdProductName": name,
+        "done": False,
+        **fields,
+    }
+
+
+async def pick(hass, api, client, item: dict, product: dict) -> None:
+    """Pick `product` for the free-text `item`, through the card's command."""
+    await searched(client, api, product)
+    api.post(ITEMS_URL, json={**item, "id": "c3000000-0000-4000-8000-0000000000aa"})
+    api.delete(f"{ITEMS_URL}/{item['id']}", status=204)
+    api.put(f"{ITEMS_URL}/order", json=fixture("list"))
+    answer = await ask(
+        client, "adifli/add", product_id=product["id"], replaces=item["id"]
+    )
+    assert answer["success"]
+
+
+async def test_a_pick_is_remembered_for_the_next_item_of_the_same_words(
+    hass: HomeAssistant, api, entry, hass_ws_client
+) -> None:
+    adifli_has(api, [free_text(NEW_ITEM, "מלפפון ")])
+    await setup(hass, entry)
+    client = await hass_ws_client(hass)
+    await pick(
+        hass,
+        api,
+        client,
+        free_text(NEW_ITEM, "מלפפון "),
+        suggestion(CUCUMBERS, "מלפפונים", imageUrl=PICTURE),
+    )
+
+    # Weeks later: the same words, with a final letter as it is written, a
+    # ticked one, and other words.
+    later, bought, other = (f"d4{number:011d}" for number in (1, 2, 3))
+    adifli_has(
+        api,
+        [
+            free_text(later, "מלפפון"),
+            free_text(bought, "מלפפון", done=True),
+            free_text(other, "מלפפון חמוץ"),
+        ],
+    )
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    rows = by_id(await subscribed(client))
+
+    assert rows[later]["remembered"] == {"id": CUCUMBERS, "name": "מלפפונים"}
+    assert rows[bought]["remembered"] is None
+    assert rows[other]["remembered"] is None
+
+    # One tap: the remembered product, by weight, with no search.
+    api.post(ITEMS_URL, json={**free_text(later, "מלפפון"), "id": NEW_ITEM})
+    api.delete(f"{ITEMS_URL}/{later}", status=204)
+    api.put(f"{ITEMS_URL}/order", json=fixture("list"))
+    assert (await ask(client, "adifli/add", product_id=CUCUMBERS, replaces=later))[
+        "success"
+    ]
+    assert writes(api)[0] == (
+        "POST",
+        ITEMS_URL,
+        {"exactProductId": CUCUMBERS, "estimatedWeightKg": "1"},
+    )
+    assert not searches(api)
+
+
+async def test_a_remembered_product_already_to_buy_is_not_offered(
+    hass: HomeAssistant, api, entry, hass_ws_client
+) -> None:
+    await setup(hass, entry)
+    await entry.runtime_data.habits.remember_pick(
+        "חלב", suggestion(MILK_PRODUCT, "חלב 3% 1 ליטר")
+    )
+    adifli_has(api, [*items(), free_text(NEW_ITEM, "חלב")])
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+
+    rows = by_id(await subscribed(await hass_ws_client(hass)))
+
+    # The milk is on the list: a second one is not what "חלב" asks for.
+    assert rows[NEW_ITEM]["remembered"] is None
+
+
+@pytest.mark.parametrize(
+    ("written", "asked"),
+    [
+        ("מלפפון", "מלפפונ"),
+        ("שום", "שומ"),
+        ("Tahini  Achva", " tahini achva"),
+        ("לחם\tאחיד", "לחם אחיד"),
+    ],
+    ids=["final nun", "final mem", "case and spaces", "a tab"],
+)
+async def test_words_are_the_same_whatever_their_final_letters_case_and_spaces(
+    hass: HomeAssistant, api, entry, written: str, asked: str
+) -> None:
+    await setup(hass, entry)
+    habits = entry.runtime_data.habits
+
+    await habits.remember_pick(written, suggestion(CUCUMBERS, "מלפפונים"))
+
+    assert habits.pick_for(asked)["id"] == CUCUMBERS
+    assert habits.pick_for(asked + " חמוץ") is None
+
+
+async def test_a_pick_keeps_the_picture_and_no_words_keep_nothing(
+    hass: HomeAssistant, api, entry, hass_storage
+) -> None:
+    await setup(hass, entry)
+    habits = entry.runtime_data.habits
+
+    await habits.remember_pick("  ", suggestion(COTTAGE, "קוטג' 5%"))
+    await habits.remember_pick(
+        "קוטג'", suggestion(COTTAGE, "קוטג' 5%", imageUrl=PICTURE)
+    )
+
+    picks = hass_storage[f"{DOMAIN}.{entry.entry_id}.habits"]["data"]["picks"]
+    assert list(picks) == ["קוטג'"]
+    assert habits.pick_for("קוטג'")["imageUrl"] == PICTURE
+    assert habits.product(COTTAGE)["nameHe"] == "קוטג' 5%"
+    assert habits.pick_for("") is None
+    assert habits.pick_for(None) is None
+    assert habits.product("gtin:0:each") is None
+
+
+async def test_words_picked_again_are_the_newest_so_they_are_kept_longest(
+    hass: HomeAssistant, api, entry
+) -> None:
+    await setup(hass, entry)
+    habits = entry.runtime_data.habits
+    await habits.remember_pick("חלב", suggestion(MILK_PRODUCT, "חלב 3%"))
+    for number in range(299):
+        await habits.remember_pick(
+            f"מוצר {number}", suggestion(f"gtin:{number:08d}:each", "מוצר")
+        )
+
+    # Picked again, for another product: the newest, with the new product.
+    await habits.remember_pick("חלב", suggestion(COTTAGE, "קוטג' 5%"))
+    await habits.remember_pick("עוד", suggestion("gtin:99999999:each", "עוד"))
+
+    assert habits.pick_for("חלב")["id"] == COTTAGE
+    assert habits.pick_for("מוצר 0") is None
+    assert habits.pick_for("מוצר 1") is not None
+
+
+async def test_only_the_last_300_picks_are_kept_and_they_leave_with_the_entry(
+    hass: HomeAssistant, api, entry, hass_storage
+) -> None:
+    await setup(hass, entry)
+    habits = entry.runtime_data.habits
+    for number in range(301):
+        await habits.remember_pick(
+            f"מוצר {number}", suggestion(f"gtin:{number:08d}:each", "מוצר")
+        )
+
+    key = f"{DOMAIN}.{entry.entry_id}.habits"
+    assert hass_storage[key]["version"] == 1
+    assert len(hass_storage[key]["data"]["picks"]) == 300
+    assert habits.pick_for("מוצר 0") is None
+    assert habits.pick_for("מוצר 300")["id"] == "gtin:00000300:each"
+    # The other stores' saves leave it alone.
+    await entry.runtime_data.news._save()
+    assert len(hass_storage[key]["data"]["picks"]) == 300
+
+    api.post("https://api.adifli.co.il/v1/auth/logout", status=204)
+    await hass.config_entries.async_remove(entry.entry_id)
+    await hass.async_block_till_done()
+    assert key not in hass_storage
+
+
+def test_the_card_is_one_file_of_a_readable_length() -> None:
+    # Above this, move work into Python or split it into modules
+    # (docs/plan.md, v0.6.0); do not raise the number.
+    assert len(CARD_FILE.read_text("utf-8").splitlines()) < 1600

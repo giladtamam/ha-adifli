@@ -16,6 +16,7 @@ from .api import AdifliClient, AdifliError
 from .card import async_setup_card
 from .const import CONF_LIST_ID, CONF_LISTS, DOMAIN
 from .coordinator import AdifliCoordinator
+from .habits import Habits, habits_store_of
 from .images import Images, images_store_of
 from .news import News, store_of
 
@@ -37,6 +38,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: AdifliConfigEntry) -> bo
     await coordinator.async_config_entry_first_refresh()
     coordinator.news = News(hass, entry, coordinator)
     await coordinator.news.async_load()
+    coordinator.habits = Habits(hass, entry)
+    await coordinator.habits.async_load()
     coordinator.images = Images(hass, entry, coordinator)
     await coordinator.images.async_load()
     entry.runtime_data = coordinator
@@ -80,3 +83,4 @@ async def async_remove_entry(hass: HomeAssistant, entry: AdifliConfigEntry) -> N
         await client.logout()
     await store_of(hass, entry).async_remove()
     await images_store_of(hass, entry).async_remove()
+    await habits_store_of(hass, entry).async_remove()

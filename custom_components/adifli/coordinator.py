@@ -36,6 +36,7 @@ from .const import (
 )
 
 if TYPE_CHECKING:
+    from .habits import Habits
     from .images import Images
     from .news import News
 
@@ -131,6 +132,7 @@ class AdifliCoordinator(DataUpdateCoordinator[dict[str, ListState | None]]):
         self._alerts_attempted_at: datetime | None = None
         self.news: News
         self.images: Images
+        self.habits: Habits
         # Told when the entry unloads: the cards' subscriptions end.
         self.card_ended: set[Callable[[], None]] = set()
         # Catalog products the searches found, by id: an add knows the name,

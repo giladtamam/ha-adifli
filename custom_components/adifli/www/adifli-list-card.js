@@ -1,4 +1,4 @@
-// adifli-list-card 0.5.0
+// adifli-list-card 0.6.0
 // One Adifli list with pictures and prices, a catalog search, and amounts.
 // A plain custom element: no build, no library. See docs/plan.md, v0.5.
 (() => {
@@ -22,6 +22,11 @@
       on_list: "On the list",
       pick: "Pick a product for “{name}”",
       more_letters: "Type at least 3 letters",
+      at: "{amount} at {chain}",
+      use: "Use {product} for “{name}”",
+      branches: "Branches",
+      mine: "My branch",
+      items_of: "{priced} of {of} items",
     },
     he: {
       search: "הוספת מוצר",
@@ -42,6 +47,11 @@
       on_list: "ברשימה",
       pick: "בחירת מוצר עבור ״{name}״",
       more_letters: "כתבו לפחות 3 אותיות",
+      at: "{amount} ב{chain}",
+      use: "להשתמש ב{product} עבור ״{name}״",
+      branches: "סניפים",
+      mine: "הסניף שלי",
+      items_of: "{priced} מתוך {of} פריטים",
     },
   };
   const RTL = ["he", "ar", "fa", "ur"];
@@ -163,6 +173,29 @@
     .done .pic { opacity: 0.6; }
     .note { margin-top: 14px; color: var(--secondary-text-color); }
     .note:empty, .boughtrows:empty { display: none; }
+    button.chip { cursor: pointer; }
+    /* The card's own words read in their language's direction, also in a
+       card turned the other way by its list's name. */
+    .chip.good, .chip.plain, .elsewhere, .fold .open span, .clear,
+    .result.muted, .typed .what, .sheet .title, .note, .n {
+      direction: var(--said, inherit); unicode-bidi: isolate;
+      text-align: -webkit-match-parent; text-align: match-parent; }
+    .elsewhere { margin-top: 2px; }
+    .chip.use { margin-top: 3px; border: 1px dashed var(--primary-color); }
+    dialog.sheet { border: 0; padding: 0; border-radius: 16px;
+      width: min(92vw, 420px); max-height: 80vh; overflow: auto;
+      color: var(--primary-text-color);
+      background: var(--card-background-color, #fff); }
+    dialog.sheet::backdrop { background: rgba(0, 0, 0, 0.5); }
+    .sheet .bar { position: sticky; top: 0; display: flex;
+      align-items: center; justify-content: space-between;
+      padding: 12px 12px 8px 16px; padding-inline: 16px 12px;
+      background: inherit; }
+    .sheetrows { padding: 0 16px 12px; }
+    .sheetrows .row { justify-content: space-between; }
+    .sheetrows .what .chip { margin-inline-end: 6px; }
+    .sheetrows .row.mine .name { font-weight: 600; }
+    .chips button.chip { min-height: 28px; }
   `;
 
   class AdifliListCard extends HTMLElement {
@@ -183,7 +216,22 @@
               entity: { filter: { integration: "adifli", domain: "todo" } },
             },
           },
+          {
+            name: "direction",
+            selector: {
+              select: {
+                mode: "dropdown",
+                options: [
+                  { value: "auto", label: "Auto" },
+                  { value: "ltr", label: "Left to right" },
+                  { value: "rtl", label: "Right to left" },
+                ],
+              },
+            },
+          },
         ],
+        computeLabel: (schema) =>
+          ({ entity: "List", direction: "Text direction" })[schema.name],
       };
     }
 
@@ -224,8 +272,11 @@
         this._flush();
         this._unsubscribe();
       }
+      const redraw = this._config && this._config.direction !== config.direction;
       this._config = config;
+      if (redraw && !changed) this._draw();
       if (changed) {
+        if (this._branches && this._branches.open) this._branches.close();
         this._pending.clear();
         this._ticking.clear();
         this._serial += 1;
@@ -290,6 +341,7 @@
       clearTimeout(this._retry);
       clearTimeout(this._typing);
       this._retry = null;
+      if (this._branches && this._branches.open) this._branches.close();
       // An amount still waiting is sent now, not lost.
       this._flush();
       this._unsubscribe();
@@ -687,6 +739,33 @@
       this._rows = el("div", { class: "rows" });
       this._bought = el("div", { class: "bought" });
       this._note = el("div", { class: "note" });
+      // Built once: a view that arrives while it is open redraws its rows in
+      // place. A native modal dialog is in the browser's top layer, so
+      // nothing around the card can clip it or sit above it.
+      this._branchesTitle = el("div", { class: "title" });
+      this._branchesClose = el(
+        "button",
+        { type: "button", class: "round", onclick: () => this._branches.close() },
+        icon("mdi:close"),
+      );
+      this._branchRows = el("div", { class: "sheetrows" });
+      this._branches = el(
+        "dialog",
+        {
+          class: "sheet",
+          // A tap on the dimmed page around it closes it.
+          onclick: (event) => {
+            if (event.target === this._branches) this._branches.close();
+          },
+          // The keyboard goes back to the chip that opened it.
+          onclose: () => {
+            const chip = this.shadowRoot.querySelector('[data-key="branches"]');
+            if (chip && this.isConnected) chip.focus();
+          },
+        },
+        el("div", { class: "bar" }, this._branchesTitle, this._branchesClose),
+        this._branchRows,
+      );
       this._card = el(
         "ha-card",
         {},
@@ -697,6 +776,7 @@
         this._rows,
         this._bought,
         this._note,
+        this._branches,
       );
       root.append(el("style", { text: STYLE }), this._card);
     }
@@ -704,25 +784,36 @@
     _draw() {
       if (!this._hass || !this._config) return;
       if (!this._card) this._build();
-      this._card.dir = RTL.includes(this._language) ? "rtl" : "ltr";
+      this._card.dir = this._direction();
+      this._card.style.setProperty(
+        "--said",
+        RTL.includes(this._language) ? "rtl" : "ltr",
+      );
+      this._branchesTitle.textContent = this._t("branches");
+      this._branchesClose.setAttribute("aria-label", this._t("close"));
       this._input.placeholder = this._t("search");
       this._input.setAttribute("aria-label", this._t("search"));
       this._searcher.setAttribute("aria-label", this._t("search"));
       this._closer.setAttribute("aria-label", this._t("close"));
+      // The chips are built again: the keyboard stays where it was.
+      const active = this.shadowRoot.activeElement;
+      const focused = active && this._chips.contains(active) && active.dataset.key;
       this._drawHead();
+      if (focused) {
+        const again = this._chips.querySelector(`[data-key="${CSS.escape(focused)}"]`);
+        if (again) again.focus();
+      }
       this._drawResults();
       this._drawRows();
     }
 
     _drawHead() {
       const view = this._view;
-      const state = this._hass.states[this._config.entity];
-      this._title.textContent =
-        (view && view.name) ||
-        (state && state.attributes.friendly_name) ||
-        this._config.entity;
+      this._title.textContent = this._name();
       this._sum.replaceChildren();
       this._chips.replaceChildren();
+      // Also with no view: a list that is gone has no branches to show.
+      this._drawBranches();
       if (!view) return;
       if (view.total !== null) {
         this._sum.append(
@@ -730,14 +821,32 @@
           el("span", { text: view.branch || "" }),
         );
       }
+      // A chip opens the same basket at the nearby branches.
+      const comparable = (view.branches || []).length > 1;
       if (view.cheaper) {
         this._chips.append(
-          el("span", {
+          el(comparable ? "button" : "span", {
+            type: comparable ? "button" : undefined,
             class: "chip good",
+            "data-key": "branches",
+            "aria-haspopup": comparable ? "dialog" : undefined,
+            onclick: comparable ? () => this._openBranches() : undefined,
             text: this._t("less_at", {
               amount: `⁦₪${view.cheaper.saving}⁩`,
               chain: view.cheaper.chain,
             }),
+          }),
+        );
+      } else if (comparable) {
+        // My Branch is the cheapest: the others are still one tap away.
+        this._chips.append(
+          el("button", {
+            type: "button",
+            class: "chip plain",
+            "data-key": "branches",
+            "aria-haspopup": "dialog",
+            onclick: () => this._openBranches(),
+            text: this._t("branches"),
           }),
         );
       }
@@ -749,6 +858,85 @@
           }),
         );
       }
+    }
+
+    // Right to left by the setting; on auto, by Home Assistant's language or
+    // by the first letter of the list's name (an English Home Assistant
+    // with a Hebrew list).
+    _direction() {
+      const wanted = this._config.direction;
+      if (wanted === "ltr" || wanted === "rtl") return wanted;
+      if (RTL.includes(this._language)) return "rtl";
+      // By the name the title shows, so it is right before the first view.
+      const first = this._name().match(/\p{L}/u);
+      return first && /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]/.test(first[0])
+        ? "rtl"
+        : "ltr";
+    }
+
+    // The list's name: from Adifli, else as Home Assistant knows the entity.
+    _name() {
+      const state = this._hass && this._hass.states[this._config.entity];
+      return (
+        (this._view && this._view.name) ||
+        (state && state.attributes.friendly_name) ||
+        this._config.entity ||
+        ""
+      );
+    }
+
+    _openBranches() {
+      this._drawBranches();
+      if (!this._branches.open) this._branches.showModal();
+    }
+
+    _drawBranches() {
+      const branches = (this._view && this._view.branches) || [];
+      if (branches.length < 2 && this._branches.open) this._branches.close();
+      this._branchRows.replaceChildren(
+        ...branches.map((branch) =>
+          el(
+            "div",
+            { class: `row${branch.mine ? " mine" : ""}` },
+            el(
+              "div",
+              { class: "what" },
+              el("div", { class: "name", text: branch.chain }),
+              el("div", { class: "sub", text: branch.branch }),
+              branch.mine
+                ? el("span", { class: "chip plain", text: this._t("mine") })
+                : null,
+              branch.priced < branch.of
+                ? el("span", {
+                    class: "chip plain",
+                    text: this._t("items_of", {
+                      priced: branch.priced,
+                      of: branch.of,
+                    }),
+                  })
+                : null,
+            ),
+            money(branch.total, "price"),
+          ),
+        ),
+      );
+    }
+
+    // One tap: the product picked before for these words takes the item's
+    // place.
+    _useRemembered(item) {
+      if (this._ticking.has(item.id)) return;
+      this._ticking.add(item.id);
+      this._drawRows();
+      this._send("adifli/add", {
+        product_id: item.remembered.id,
+        replaces: item.id,
+      })
+        .catch((error) => this._say(error))
+        .then(() => {
+          this._ticking.delete(item.id);
+          this._drawRows();
+        });
     }
 
     _picture(url) {
@@ -886,6 +1074,31 @@
         el("div", { class: "name", text: item.name }),
         !item.done && item.promotion
           ? el("span", { class: "chip", text: item.promotion })
+          : null,
+        item.cheaper
+          ? el("div", {
+              class: "sub elsewhere",
+              // Cheaper there by so much; or, not sold at My Branch, what
+              // it costs there.
+              text: this._t(item.cheaper.difference ? "less_at" : "at", {
+                amount: `⁦₪${item.cheaper.difference || item.cheaper.price}⁩`,
+                chain: item.cheaper.chain,
+              }),
+            })
+          : null,
+        item.remembered
+          ? el("button", {
+              type: "button",
+              class: "chip use",
+              "data-key": `use:${item.id}`,
+              "aria-label": this._t("use", {
+                product: item.remembered.name,
+                name: item.name,
+              }),
+              "aria-disabled": busy ? "true" : undefined,
+              onclick: () => this._useRemembered(item),
+              text: item.remembered.name,
+            })
           : null,
       );
       const row = el(

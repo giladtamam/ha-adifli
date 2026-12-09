@@ -30,6 +30,16 @@ the total at your branch. Edit a dashboard → **Add card** → search for
   then the product: it takes the item's place, with its amount and notes.
 - **Amount:** − and + on each row; at 1 the − removes the item.
 - **Bought:** tick an item to move it under "Bought"; "Clear" removes them.
+- **Cheaper elsewhere:** a row says when a nearby branch has the product for
+  less. A chip at the top opens the same basket at the nearby
+  branches: yours first, then the cheapest.
+- **Remembered products:** once you picked a product for "חלב", the next
+  item written "חלב" offers it as a chip: one tap.
+- **Text direction:** the card's only other setting. On auto, a list with a
+  Hebrew name reads right to left also in an English Home Assistant.
+
+The products you picked for your own words are remembered in a file on your
+Home Assistant disk and go nowhere else.
 
 The search shows no prices: Adifli prices a product once it is on the list.
 The card is loaded with the integration; there is nothing to add under
