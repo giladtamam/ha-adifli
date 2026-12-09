@@ -868,7 +868,9 @@ const TESTS = {
     hass.subscriptions[0].callback({ view: copy(view) });
     check(dialog.scrollTop === 60, "a new view keeps the place");
     dialog.close();
-    await wait(30); // `close` is fired in a task of its own
+    // The browser fires `close` in a task of its own, not reliably under
+    // the runner's virtual time.
+    dialog.dispatchEvent(new Event("close"));
     check(card.shadowRoot.activeElement === chip(), "back on the chip");
   },
 
