@@ -829,6 +829,24 @@ from view, "3 of 9" and the total at the top. Closing returns to the card.
   released on close, and a refusal is silent. The card promises nothing
   about it; the README says it needs https.
 
+**As built (9 Dec 2026), and what the spike on the Pi saw**
+(Home Assistant 2026.1.1, headless Chrome, a temporary dashboard that was
+deleted after):
+
+- `showModal()` from inside the card fills the screen in a sections view,
+  a masonry view and a panel view, at phone width (412) and on a desktop
+  (1280): `:modal`, nothing of the page above it, Escape closes, the
+  keyboard returns to the cart. So shopping mode is that dialog.
+- Home Assistant's toast is not seen while the dialog is open (it is under
+  the top layer): the dialog has its own one-line error, cleared by the
+  next tap.
+- "Network off" in the browser's tools does not stop a tick that was
+  already on the websocket: the item was ticked on the real list (and put
+  back by hand). A check on a real list must not tap a row.
+- The Android companion app was not tried: the owner's check.
+- A view without `aisles` (an older Python side) lists the rows with no
+  headings.
+
 ### v0.6.2: regulars
 
 **Sees:** under the search field, while it is empty: up to 8 chips of what

@@ -1,4 +1,4 @@
-// adifli-list-card 0.6.0
+// adifli-list-card 0.6.1
 // One Adifli list with pictures and prices, a catalog search, and amounts.
 // A plain custom element: no build, no library. See docs/plan.md, v0.5.
 (() => {
@@ -27,6 +27,21 @@
       branches: "Branches",
       mine: "My branch",
       items_of: "{priced} of {of} items",
+      shop: "Shopping mode",
+      done_of: "{done} of {all}",
+      all_done: "Everything is bought",
+      failed: "That did not work. Try again",
+      aisle_produce: "Fruit and vegetables",
+      aisle_bakery: "Bread and bakery",
+      aisle_dairy: "Dairy and eggs",
+      aisle_meat: "Meat, chicken and fish",
+      aisle_pantry: "Pantry",
+      aisle_snacks: "Snacks and sweets",
+      aisle_drinks: "Drinks",
+      aisle_frozen: "Frozen",
+      aisle_household: "Cleaning and paper",
+      aisle_care: "Pharm and babies",
+      aisle_other: "Other",
     },
     he: {
       search: "הוספת מוצר",
@@ -52,6 +67,21 @@
       branches: "סניפים",
       mine: "הסניף שלי",
       items_of: "{priced} מתוך {of} פריטים",
+      shop: "מצב קנייה",
+      done_of: "{done} מתוך {all}",
+      all_done: "הכול נקנה",
+      failed: "זה לא הצליח. נסו שוב",
+      aisle_produce: "ירקות ופירות",
+      aisle_bakery: "לחמים ומאפים",
+      aisle_dairy: "מוצרי חלב וביצים",
+      aisle_meat: "בשר, עוף ודגים",
+      aisle_pantry: "מזווה",
+      aisle_snacks: "חטיפים ומתוקים",
+      aisle_drinks: "משקאות",
+      aisle_frozen: "קפואים",
+      aisle_household: "ניקיון ונייר",
+      aisle_care: "פארם ותינוקות",
+      aisle_other: "אחר",
     },
   };
   const RTL = ["he", "ar", "fa", "ur"];
@@ -177,7 +207,8 @@
     /* The card's own words read in their language's direction, also in a
        card turned the other way by its list's name. */
     .chip.good, .chip.plain, .elsewhere, .fold .open span, .clear,
-    .result.muted, .typed .what, .sheet .title, .note, .n {
+    .result.muted, .typed .what, .sheet .title, .note, .n, .aisle,
+    .shop .failed, .shop .count {
       direction: var(--said, inherit); unicode-bidi: isolate;
       text-align: -webkit-match-parent; text-align: match-parent; }
     .elsewhere { margin-top: 2px; }
@@ -196,6 +227,35 @@
     .sheetrows .what .chip { margin-inline-end: 6px; }
     .sheetrows .row.mine .name { font-weight: 600; }
     .chips button.chip { min-height: 28px; }
+    .head .end { display: inline-flex; align-items: center; gap: 4px; }
+    .shopper { color: var(--primary-color); }
+    /* Shopping mode: the whole screen, in the browser's top layer. */
+    dialog.shop { border: 0; padding: 0; margin: 0; inset: 0;
+      width: 100vw; max-width: none; height: 100vh; height: 100dvh;
+      max-height: none; overflow: auto; box-sizing: border-box;
+      color: var(--primary-text-color);
+      background: var(--card-background-color, #fff); }
+    .shop .bar { position: sticky; top: 0; z-index: 1; display: flex;
+      align-items: center; gap: 12px; padding: 10px 16px;
+      padding-top: calc(10px + env(safe-area-inset-top, 0px));
+      background: inherit; border-bottom: 1px solid var(--divider-color); }
+    .shop .count { flex: 1; font-size: 1.25rem; font-weight: 500; }
+    .shop .failed { padding: 8px 16px; color: var(--error-color, #b00020); }
+    .shop .failed:empty { display: none; }
+    .shoprows { padding: 0 16px 24px; }
+    .aisle { margin-top: 18px; font-size: 0.85rem; font-weight: 600;
+      color: var(--secondary-text-color); }
+    button.shoprow { display: flex; align-items: center; gap: 12px;
+      width: 100%; min-height: 72px; padding: 10px 0; border: 0;
+      background: none; color: inherit; font: inherit; text-align: start;
+      cursor: pointer; }
+    button.shoprow + button.shoprow { border-top: 1px solid var(--divider-color); }
+    button.shoprow.busy { opacity: 0.4; }
+    .shoprow .pic { width: 56px; height: 56px; }
+    .shoprow .name { font-size: 1.1rem; }
+    .shoprow .tick { flex: none; color: var(--secondary-text-color);
+      --mdc-icon-size: 32px; }
+    .shop .note { padding: 0 16px; }
   `;
 
   class AdifliListCard extends HTMLElement {
@@ -254,6 +314,8 @@
       this._words = "";
       this._typing = null;
       this._open = false;
+      this._failed = false; // the last tick did not reach Adifli
+      this._lock = null; // the screen's wake lock, in shopping mode
       this._onReady = () => {
         // The websocket is back, maybe before Adifli is loaded again. The old
         // subscription died with the old connection: its id may be someone
@@ -277,6 +339,7 @@
       if (redraw && !changed) this._draw();
       if (changed) {
         if (this._branches && this._branches.open) this._branches.close();
+        if (this._shop && this._shop.open) this._shop.close();
         this._pending.clear();
         this._ticking.clear();
         this._serial += 1;
@@ -342,6 +405,8 @@
       clearTimeout(this._typing);
       this._retry = null;
       if (this._branches && this._branches.open) this._branches.close();
+      if (this._shop && this._shop.open) this._shop.close();
+      this._awake(false);
       // An amount still waiting is sent now, not lost.
       this._flush();
       this._unsubscribe();
@@ -483,18 +548,25 @@
         this._hass.callService("todo", service, data, {
           entity_id: this._config.entity,
         }),
-      ).catch(() => {});
+      ).then(
+        () => true,
+        () => false,
+      );
     }
 
     _tick(item) {
       if (this._ticking.has(item.id)) return;
       this._ticking.add(item.id);
+      this._failed = false;
       this._drawRows();
       this._service("update_item", {
         item: item.id,
         status: item.done ? "needs_action" : "completed",
-      }).then(() => {
+      }).then((ok) => {
         this._ticking.delete(item.id);
+        // Home Assistant's own message is under the top layer: shopping
+        // mode says it itself.
+        this._failed = !ok;
         this._drawRows();
       });
     }
@@ -766,10 +838,51 @@
         el("div", { class: "bar" }, this._branchesTitle, this._branchesClose),
         this._branchRows,
       );
+      this._shopper = el(
+        "button",
+        {
+          type: "button",
+          class: "round shopper",
+          "data-key": "shop",
+          "aria-haspopup": "dialog",
+          onclick: () => this._openShop(),
+        },
+        icon("mdi:cart-outline"),
+      );
+      // Said aloud when a ticked row leaves.
+      this._shopCount = el("div", { class: "count", "aria-live": "polite" });
+      this._shopTotal = el("div", { class: "sum" });
+      this._shopClose = el(
+        "button",
+        { type: "button", class: "round", onclick: () => this._shop.close() },
+        icon("mdi:close"),
+      );
+      this._shopFailed = el("div", { class: "failed", role: "alert" });
+      this._shopRows = el("div", { class: "shoprows" });
+      this._shopNote = el("div", { class: "note" });
+      this._shop = el(
+        "dialog",
+        {
+          class: "shop",
+          onclose: () => {
+            this._awake(false);
+            if (this.isConnected && !this._shopper.hidden) this._shopper.focus();
+          },
+        },
+        el("div", { class: "bar" }, this._shopCount, this._shopTotal, this._shopClose),
+        this._shopFailed,
+        this._shopRows,
+        this._shopNote,
+      );
       this._card = el(
         "ha-card",
         {},
-        el("div", { class: "head" }, this._title, this._sum),
+        el(
+          "div",
+          { class: "head" },
+          this._title,
+          el("div", { class: "end" }, this._sum, this._shopper),
+        ),
         this._chips,
         this._form,
         this._resultsBox,
@@ -777,6 +890,7 @@
         this._bought,
         this._note,
         this._branches,
+        this._shop,
       );
       root.append(el("style", { text: STYLE }), this._card);
     }
@@ -791,6 +905,9 @@
       );
       this._branchesTitle.textContent = this._t("branches");
       this._branchesClose.setAttribute("aria-label", this._t("close"));
+      this._shopClose.setAttribute("aria-label", this._t("close"));
+      this._shopper.setAttribute("aria-label", this._t("shop"));
+      this._shop.setAttribute("aria-label", this._t("shop"));
       this._input.placeholder = this._t("search");
       this._input.setAttribute("aria-label", this._t("search"));
       this._searcher.setAttribute("aria-label", this._t("search"));
@@ -814,6 +931,7 @@
       this._chips.replaceChildren();
       // Also with no view: a list that is gone has no branches to show.
       this._drawBranches();
+      this._shopper.hidden = !(view && view.items.some((item) => !item.done));
       if (!view) return;
       if (view.total !== null) {
         this._sum.append(
@@ -882,6 +1000,135 @@
         (state && state.attributes.friendly_name) ||
         this._config.entity ||
         ""
+      );
+    }
+
+    // Shopping mode: the items to buy by aisle, each row one tick target.
+    _openShop() {
+      this._failed = false;
+      if (!this._shop.open) this._shop.showModal();
+      this._drawShop();
+      this._awake(true);
+    }
+
+    // The screen stays on where the browser can keep it on (https); a
+    // refusal is silent.
+    _awake(on) {
+      if (!this._onVisible) {
+        this._onVisible = () => {
+          if (document.visibilityState === "visible") this._awake(true);
+        };
+      }
+      document.removeEventListener("visibilitychange", this._onVisible);
+      if (!on) {
+        if (this._lock) this._lock.release().catch(() => {});
+        this._lock = null;
+        return;
+      }
+      document.addEventListener("visibilitychange", this._onVisible);
+      if (!navigator.wakeLock || this._lock) return;
+      navigator.wakeLock.request("screen").then(
+        (lock) => {
+          if (!this._shop.open || this._lock) {
+            lock.release().catch(() => {});
+            return;
+          }
+          this._lock = lock;
+          lock.addEventListener("release", () => {
+            if (this._lock === lock) this._lock = null;
+          });
+        },
+        () => {},
+      );
+    }
+
+    _drawShop() {
+      const view = this._view;
+      const items = (view && view.items) || [];
+      if (!view && this._shop.open) this._shop.close();
+      // Closed, it is drawn when it opens.
+      if (!this._shop.open) return;
+      const toBuy = items.filter((item) => !item.done);
+      this._shopCount.textContent = this._t("done_of", {
+        done: items.length - toBuy.length,
+        all: items.length,
+      });
+      this._shopTotal.replaceChildren(
+        view && view.total !== null ? money(view.total, "total") : "",
+      );
+      this._shopFailed.textContent = this._failed ? this._t("failed") : "";
+      this._shopNote.textContent = toBuy.length ? "" : this._t("all_done");
+      // The keyboard stays on its item; when that row left (it was ticked),
+      // the row now in its place takes it.
+      const rows = [...this._shopRows.querySelectorAll(".shoprow")];
+      const active = this.shadowRoot.activeElement;
+      const at = rows.indexOf(active);
+      const held = at >= 0 ? active.dataset.shop : null;
+      const order = (view && view.aisles) || [];
+      const aisles = new Map(order.map((aisle) => [aisle, []]));
+      for (const item of toBuy) {
+        // An aisle this card has no words for (a newer Python side) is
+        // "other"; a view with no aisles has no headings.
+        const known =
+          item.aisle === undefined || TEXTS.en[`aisle_${item.aisle}`];
+        const aisle = known ? item.aisle : "other";
+        if (!aisles.has(aisle)) aisles.set(aisle, []);
+        aisles.get(aisle).push(item);
+      }
+      const drawn = [];
+      for (const [aisle, group] of aisles) {
+        if (!group.length) continue;
+        if (aisle) {
+          drawn.push(
+            el("div", {
+              class: "aisle",
+              role: "heading",
+              "aria-level": "2",
+              text: this._t(`aisle_${aisle}`),
+            }),
+          );
+        }
+        for (const item of group) drawn.push(this._shopRow(item));
+      }
+      this._shopRows.replaceChildren(...drawn);
+      if (at >= 0) {
+        const again = [...this._shopRows.querySelectorAll(".shoprow")];
+        (
+          again.find((row) => row.dataset.shop === held) ||
+          again[Math.min(at, again.length - 1)] ||
+          this._shopClose
+        ).focus();
+      }
+    }
+
+    _shopRow(item) {
+      const busy = this._ticking.has(item.id);
+      const shown = this._shown(item);
+      const amount = item.by_weight
+        ? `${shown} ${this._t("kg")}`
+        : shown > 1
+          ? `× ${shown}`
+          : "";
+      return el(
+        "button",
+        {
+          type: "button",
+          class: `shoprow${busy ? " busy" : ""}`,
+          role: "checkbox",
+          "aria-checked": "false",
+          "aria-disabled": busy ? "true" : undefined,
+          "data-shop": item.id,
+          onclick: () => this._tick(item),
+        },
+        this._picture(item.image),
+        el(
+          "div",
+          { class: "what" },
+          el("div", { class: "name", text: item.name }),
+          amount ? el("div", { class: "sub n", text: amount }) : null,
+        ),
+        item.total !== null ? money(item.total, "price") : null,
+        el("span", { class: "tick" }, icon("mdi:circle-outline")),
       );
     }
 
@@ -1170,6 +1417,7 @@
 
     _drawRows() {
       if (!this._card) return;
+      this._drawShop();
       const focused =
         this.shadowRoot.activeElement && this.shadowRoot.activeElement.dataset.key;
       const view = this._view;

@@ -23,6 +23,7 @@ from homeassistant.exceptions import HomeAssistantError, Unauthorized
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_registry as er
 
+from .aisles import AISLES, aisle_for
 from .api import AdifliError, AuthExpired
 from .const import CONF_HOUSEHOLD_ID, CONF_LIST_ID, CONF_LISTS, DOMAIN
 from .coordinator import AdifliCoordinator, ListState, failure, matched_item
@@ -138,6 +139,8 @@ def view(
                 if by_weight
                 else item["quantity"] or 1,
                 "by_weight": by_weight,
+                # By the name alone, for now (docs/plan.md, v0.6.1).
+                "aisle": aisle_for(name=state.item_name(item, names)),
                 "product": product_id is not None,
                 "image": images.of(product_id),
                 "total": price["estimatedTotal"] if price else None,
@@ -157,6 +160,8 @@ def view(
         )
     return {
         "name": state.list["name"],
+        # The order a shopper walks the store.
+        "aisles": list(AISLES),
         "branch": my_branch["branch"]["chainName"] if current else None,
         "total": mine["amount"] if mine else None,
         "priced": mine["matchedItemCount"] if mine else 0,

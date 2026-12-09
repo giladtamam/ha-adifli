@@ -33,6 +33,9 @@ the total at your branch. Edit a dashboard → **Add card** → search for
 - **Cheaper elsewhere:** a row says when a nearby branch has the product for
   less. A chip at the top opens the same basket at the nearby
   branches: yours first, then the cheapest.
+- **Shopping mode:** the cart at the top opens the list on the whole
+  screen for the store: what is left to buy, by aisle in walking order,
+  each row one big tick. On https the screen stays on while it is open.
 - **Remembered products:** once you picked a product for "חלב", the next
   item written "חלב" offers it as a chip: one tap.
 - **Text direction:** the card's only other setting. On auto, a list with a

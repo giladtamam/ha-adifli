@@ -23,6 +23,15 @@ const VIEW = {
       product: true, image: null, total: null, promotion: null },
   ],
 };
+// As the integration sends it: every item with its aisle, in walking order.
+const SHOP_VIEW = {
+  ...VIEW,
+  aisles: ["produce", "bakery", "dairy", "meat", "pantry", "snacks", "drinks", "frozen", "household", "care", "other"],
+  items: VIEW.items.map((item, at) => ({
+    ...item,
+    aisle: ["dairy", "produce", "household", "pantry"][at],
+  })),
+};
 const PRODUCTS = [
   { id: "p1", name: "קוטג' 5% 250 גרם", brand: "תנובה", size: "250 גרם", image: PICTURE,
     by_weight: false, on_list: false },
@@ -53,6 +62,7 @@ function fakeHass(language = "en") {
     localize: (key) => (key.endsWith("slow_down.message") ? "Slow down (localized)" : ""),
     callService: (domain, service, data, target) => {
       hass.services.push({ domain, service, data, target });
+      if (hass.failService) return Promise.reject(new Error("no connection"));
       return Promise.resolve();
     },
     connection: {
@@ -889,6 +899,262 @@ const TESTS = {
     // the runner's virtual time.
     dialog.dispatchEvent(new Event("close"));
     check(card.shadowRoot.activeElement === chip(), "back on the chip");
+  },
+
+  async "shopping mode fills the screen with what is left to buy, by aisle"() {
+    const hass = fakeHass("en");
+    const card = await mount(hass, SHOP_VIEW);
+    const dialog = $(card, "dialog.shop");
+    const cart = $(card, '[data-key="shop"]');
+    check(cart.getAttribute("aria-label") === "Shopping mode" && !cart.hidden, "the cart");
+    cart.focus();
+    cart.click();
+    check(dialog.open && dialog.matches(":modal"), "a modal dialog");
+    const box = dialog.getBoundingClientRect();
+    check(box.width === innerWidth && box.height === innerHeight, "the whole screen");
+    check($(dialog, ".count").textContent === "1 of 4", "bought of all");
+    check($(dialog, ".total").textContent === "₪124.50", "the total");
+    const lines = $$(dialog, ".shoprows > *").map((node) =>
+      node.matches(".aisle") ? `# ${node.textContent}` : node.dataset.shop,
+    );
+    // Walking order, not the list's: produce, then dairy, then the paper.
+    check(
+      lines.join() === "# Fruit and vegetables,b,# Dairy and eggs,a,# Cleaning and paper,c",
+      lines.join(),
+    );
+    check(!$(dialog, '[data-shop="d"]'), "the bought one is not there");
+    const milk = $(dialog, '[data-shop="a"]');
+    check(milk.textContent.includes("× 2") && milk.textContent.includes("₪13.00"), milk.textContent);
+    check($(dialog, '[data-shop="b"]').textContent.includes("1.5 kg"), "a weight");
+    check(!$(dialog, '[data-shop="c"]').textContent.includes("×"), "one is not counted");
+    check($(milk, "img"), "with its picture");
+    $(dialog, ".bar button").click();
+    check(!dialog.open, "the close button");
+    dialog.dispatchEvent(new Event("close"));
+    check(card.shadowRoot.activeElement === cart, "the keyboard is back on the cart");
+  },
+
+  async "a tap in shopping mode ticks once, and the row leaves when Adifli has it"() {
+    const hass = fakeHass("en");
+    const card = await mount(hass, SHOP_VIEW);
+    $(card, '[data-key="shop"]').click();
+    const dialog = $(card, "dialog.shop");
+    const first = $(dialog, '[data-shop="b"]');
+    first.focus();
+    first.click();
+    $(dialog, '[data-shop="b"]').click();
+    await wait();
+    check(hass.services.length === 1, "one call");
+    const call = hass.services[0];
+    check(call.service === "update_item" && call.data.item === "b", "that item");
+    check(call.data.status === "completed" && call.target.entity_id === ENTITY, "ticked on this list");
+    const next = copy(SHOP_VIEW);
+    next.items[1].done = true;
+    hass.subscriptions[0].callback({ view: next });
+    check(!$(dialog, '[data-shop="b"]') && dialog.open, "gone, still open");
+    check($(dialog, ".count").textContent === "2 of 4", "counted");
+    check(!$$(dialog, ".aisle").some((a) => a.textContent === "Fruit and vegetables"), "no empty aisle");
+    check(card.shadowRoot.activeElement === $(dialog, '[data-shop="a"]'), "the keyboard is on the next row");
+    next.items.forEach((item) => { item.done = true; });
+    hass.subscriptions[0].callback({ view: copy(next) });
+    check($(dialog, ".note").textContent === "Everything is bought", "all bought");
+    check(card.shadowRoot.activeElement === $(dialog, ".bar button"), "the keyboard is on Close");
+    check($(card, '[data-key="shop"]').hidden, "no cart with nothing to buy");
+  },
+
+  async "a tick that fails says so inside shopping mode, until the next tap"() {
+    const hass = fakeHass("he");
+    const card = await mount(hass, SHOP_VIEW);
+    $(card, '[data-key="shop"]').click();
+    const dialog = $(card, "dialog.shop");
+    hass.failService = true;
+    $(dialog, '[data-shop="a"]').click();
+    await wait();
+    const failed = $(dialog, ".failed");
+    check(failed.textContent === "זה לא הצליח. נסו שוב" && failed.getAttribute("role") === "alert", "said");
+    check(!$(dialog, '[data-shop="a"]').matches(".busy"), "the row can be tapped again");
+    hass.failService = false;
+    $(dialog, '[data-shop="a"]').click();
+    check(failed.textContent === "", "cleared by the next tap");
+    await wait();
+    check(failed.textContent === "" && hass.services.length === 2, "and it went through");
+    check($(dialog, ".aisle").textContent === "ירקות ופירות", "Hebrew aisles");
+  },
+
+  async "shopping mode closes with the list, another list and the card"() {
+    const hass = fakeHass("en");
+    const card = await mount(hass, SHOP_VIEW);
+    const dialog = $(card, "dialog.shop");
+    const open = () => $(card, '[data-key="shop"]').click();
+    open();
+    hass.subscriptions[0].callback({ view: null });
+    check(!dialog.open && $(card, '[data-key="shop"]').hidden, "the list is gone");
+    hass.subscriptions[0].callback({ view: copy(SHOP_VIEW) });
+    open();
+    card.setConfig({ entity: OTHER });
+    check(!dialog.open, "another list");
+    const again = await mount(fakeHass("en"), SHOP_VIEW);
+    $(again, '[data-key="shop"]').click();
+    const shop = $(again, "dialog.shop");
+    document.getElementById("stage").replaceChildren();
+    check(!shop.open, "a card taken off the page");
+    // A view without aisles (an older server side) still lists the items.
+    const plain = await mount(fakeHass("en"));
+    $(plain, '[data-key="shop"]').click();
+    check($$($(plain, "dialog.shop"), ".shoprow").length === 3, "rows");
+    check(!$($(plain, "dialog.shop"), ".aisle"), "no headings");
+  },
+
+  async "the keyboard in shopping mode stays on its item, whatever arrives"() {
+    const hass = fakeHass("en");
+    const card = await mount(hass, SHOP_VIEW);
+    $(card, '[data-key="shop"]').click();
+    const dialog = $(card, "dialog.shop");
+    const focused = () => card.shadowRoot.activeElement.dataset.shop;
+    $(dialog, '[data-shop="a"]').focus();
+    // Someone adds bread at home: it comes in above the milk.
+    const more = copy(SHOP_VIEW);
+    more.items.push({ ...copy(SHOP_VIEW.items[0]), id: "e", name: "לחם", aisle: "bakery" });
+    hass.subscriptions[0].callback({ view: more });
+    check($$(dialog, ".shoprow").map((r) => r.dataset.shop).join() === "b,e,a,c", "bread before milk");
+    check(focused() === "a", "still on the milk, not on what took its place");
+    // The last row is bought while others remain: the new last row has it.
+    $(dialog, '[data-shop="c"]').focus();
+    const less = copy(more);
+    less.items[2].done = true;
+    hass.subscriptions[0].callback({ view: less });
+    check(focused() === "a", "on the row now last");
+  },
+
+  async "an aisle the card has no words for is Other, and Other is last"() {
+    const view = copy(SHOP_VIEW);
+    view.aisles = [...view.aisles, "garden"];
+    view.items[1].aisle = "garden";
+    view.items[0].aisle = "other";
+    const card = await mount(fakeHass("en"), view);
+    check($$(card, ".rows .row").length === 3, "the card still draws its rows");
+    $(card, '[data-key="shop"]').click();
+    const lines = $$($(card, "dialog.shop"), ".shoprows > *").map((node) =>
+      node.matches(".aisle") ? `# ${node.textContent}` : node.dataset.shop,
+    );
+    check(lines.join() === "# Cleaning and paper,c,# Other,a,b", lines.join());
+  },
+
+  async "shopping mode is named, its rows are checkboxes and its words read their way"() {
+    const hass = fakeHass("en");
+    const card = await mount(hass, SHOP_VIEW);
+    $(card, '[data-key="shop"]').click();
+    const dialog = $(card, "dialog.shop");
+    check(dialog.getAttribute("aria-label") === "Shopping mode", "the dialog's name");
+    check($(dialog, ".count").getAttribute("aria-live") === "polite", "the count is said");
+    check($(dialog, ".bar button").getAttribute("aria-label") === "Close", "the close button");
+    const milk = () => $(dialog, '[data-shop="a"]');
+    check(milk().getAttribute("role") === "checkbox" && milk().getAttribute("aria-checked") === "false", "a checkbox");
+    check(!milk().hasAttribute("aria-disabled"), "not busy");
+    hass.callService = () => new Promise(() => {});
+    milk().click();
+    check(milk().getAttribute("aria-disabled") === "true" && milk().matches(".busy"), "busy while it is sent");
+    // An English card on a Hebrew list: its own words read left to right.
+    check($(card, "ha-card").dir === "rtl", "a Hebrew list");
+    for (const part of [".aisle", ".count", ".failed"]) {
+      check(getComputedStyle($(dialog, part)).direction === "ltr", part);
+    }
+  },
+
+  async "a failure said in shopping mode is gone when it opens again"() {
+    const hass = fakeHass("en");
+    const card = await mount(hass, SHOP_VIEW);
+    $(card, '[data-key="shop"]').click();
+    const dialog = $(card, "dialog.shop");
+    hass.failService = true;
+    $(dialog, '[data-shop="a"]').click();
+    await wait();
+    check($(dialog, ".failed").textContent !== "", "said");
+    dialog.close();
+    $(card, '[data-key="shop"]').click();
+    check($(dialog, ".failed").textContent === "", "not said again");
+  },
+
+  async "without a wake lock shopping mode opens all the same, and a late lock is let go"() {
+    const real = Object.getOwnPropertyDescriptor(Navigator.prototype, "wakeLock");
+    try {
+      // A plain http Home Assistant: the browser has no wake lock.
+      Object.defineProperty(navigator, "wakeLock", { configurable: true, value: undefined });
+      const plain = await mount(fakeHass("en"), SHOP_VIEW);
+      $(plain, '[data-key="shop"]').click();
+      await wait();
+      check($(plain, "dialog.shop").open && $$($(plain, "dialog.shop"), ".shoprow").length === 3, "open, with its rows");
+      // The lock is given only after the dialog closed.
+      let give;
+      const late = { released: false, addEventListener() {}, release() { late.released = true; return Promise.resolve(); } };
+      let asked = 0;
+      Object.defineProperty(navigator, "wakeLock", {
+        configurable: true,
+        value: { request: () => { asked += 1; return new Promise((resolve) => { give = resolve; }); } },
+      });
+      const card = await mount(fakeHass("en"), SHOP_VIEW);
+      $(card, '[data-key="shop"]').click();
+      $(card, "dialog.shop").close();
+      $(card, "dialog.shop").dispatchEvent(new Event("close"));
+      give(late);
+      await wait();
+      check(late.released, "let go at once");
+      // Visible again while the lock is held: not asked a second time.
+      const held = { addEventListener() {}, release: () => Promise.resolve() };
+      asked = 0;
+      navigator.wakeLock.request = () => { asked += 1; return Promise.resolve(held); };
+      $(card, '[data-key="shop"]').click();
+      await wait();
+      document.dispatchEvent(new Event("visibilitychange"));
+      await wait();
+      check(asked === 1, `asked ${asked} times`);
+      $(card, "dialog.shop").close();
+      $(card, "dialog.shop").dispatchEvent(new Event("close"));
+    } finally {
+      delete navigator.wakeLock;
+      if (real) Object.defineProperty(Navigator.prototype, "wakeLock", real);
+    }
+  },
+
+  async "the screen is kept awake only while shopping mode is open"() {
+    const asked = [];
+    const real = Object.getOwnPropertyDescriptor(Navigator.prototype, "wakeLock");
+    const lock = () => {
+      const made = new EventTarget();
+      made.released = false;
+      made.release = () => { made.released = true; return Promise.resolve(); };
+      asked.push(made);
+      return made;
+    };
+    Object.defineProperty(navigator, "wakeLock", {
+      configurable: true,
+      value: { request: (kind) => (kind === "screen" ? Promise.resolve(lock()) : Promise.reject()) },
+    });
+    try {
+      const card = await mount(fakeHass("en"), SHOP_VIEW);
+      check(asked.length === 0, "not before it opens");
+      $(card, '[data-key="shop"]').click();
+      await wait();
+      check(asked.length === 1 && !asked[0].released, "asked on open");
+      // The browser took it back while the tab was hidden.
+      asked[0].dispatchEvent(new Event("release"));
+      document.dispatchEvent(new Event("visibilitychange"));
+      await wait();
+      check(asked.length === 2, "asked again when the tab is back");
+      $(card, "dialog.shop").close();
+      $(card, "dialog.shop").dispatchEvent(new Event("close"));
+      check(asked[1].released, "released on close");
+      document.dispatchEvent(new Event("visibilitychange"));
+      await wait();
+      check(asked.length === 2, "and not asked again");
+      navigator.wakeLock.request = () => Promise.reject(new Error("NotAllowedError"));
+      $(card, '[data-key="shop"]').click();
+      await wait();
+      check($(card, "dialog.shop").open, "a refusal is silent");
+    } finally {
+      delete navigator.wakeLock;
+      if (real) Object.defineProperty(Navigator.prototype, "wakeLock", real);
+    }
   },
 
   async "a list gone from Adifli, and an empty one, say so without a search field"() {
