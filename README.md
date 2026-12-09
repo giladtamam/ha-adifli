@@ -36,13 +36,15 @@ the total at your branch. Edit a dashboard → **Add card** → search for
 - **Shopping mode:** the cart at the top opens the list on the whole
   screen for the store: what is left to buy, by aisle in walking order,
   each row one big tick. On https the screen stays on while it is open.
+- **Regulars:** under the empty search field, up to 8 chips of what you
+  tick most often and is not on the list. A tap adds it.
 - **Remembered products:** once you picked a product for "חלב", the next
   item written "חלב" offers it as a chip: one tap.
 - **Text direction:** the card's only other setting. On auto, a list with a
   Hebrew name reads right to left also in an English Home Assistant.
 
-The products you picked for your own words are remembered in a file on your
-Home Assistant disk and go nowhere else.
+The products you picked for your own words, and how often each item was
+ticked, are kept in a file on your Home Assistant disk and go nowhere else.
 
 The search shows no prices: Adifli prices a product once it is on the list.
 The card is loaded with the integration; there is nothing to add under

@@ -162,6 +162,8 @@ def view(
         "name": state.list["name"],
         # The order a shopper walks the store.
         "aisles": list(AISLES),
+        # Bought often, and not to buy now: one tap adds it.
+        "regulars": habits.regulars(state.list["items"]) if habits else [],
         "branch": my_branch["branch"]["chainName"] if current else None,
         "total": mine["amount"] if mine else None,
         "priced": mine["matchedItemCount"] if mine else 0,

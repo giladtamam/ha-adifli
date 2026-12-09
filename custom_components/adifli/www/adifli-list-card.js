@@ -1,4 +1,4 @@
-// adifli-list-card 0.6.1
+// adifli-list-card 0.6.2
 // One Adifli list with pictures and prices, a catalog search, and amounts.
 // A plain custom element: no build, no library. See docs/plan.md, v0.5.
 (() => {
@@ -27,6 +27,7 @@
       branches: "Branches",
       mine: "My branch",
       items_of: "{priced} of {of} items",
+      often: "Bought often",
       shop: "Shopping mode",
       done_of: "{done} of {all}",
       all_done: "Everything is bought",
@@ -67,6 +68,7 @@
       branches: "סניפים",
       mine: "הסניף שלי",
       items_of: "{priced} מתוך {of} פריטים",
+      often: "נקנים הרבה",
       shop: "מצב קנייה",
       done_of: "{done} מתוך {all}",
       all_done: "הכול נקנה",
@@ -227,6 +229,12 @@
     .sheetrows .what .chip { margin-inline-end: 6px; }
     .sheetrows .row.mine .name { font-weight: 600; }
     .chips button.chip { min-height: 28px; }
+    .regulars { margin-top: 8px; }
+    .chip.often { min-height: 28px; max-width: min(100%, 14em); overflow: hidden;
+      text-overflow: ellipsis; white-space: nowrap; font: inherit;
+      font-size: 0.85rem; color: var(--primary-text-color);
+      background: none; border: 1px solid var(--divider-color); }
+    .chip.often.busy { opacity: 0.5; }
     .head .end { display: inline-flex; align-items: center; gap: 4px; }
     .shopper { color: var(--primary-color); }
     /* Shopping mode: the whole screen, in the browser's top layer. */
@@ -630,6 +638,7 @@
     _typed() {
       clearTimeout(this._typing);
       const text = this._input.value.trim();
+      this._drawRegulars();
       if (!text) {
         // An emptied field ends the search, and a pick with it.
         if (this._results !== null || this._searching || this._picking) {
@@ -808,6 +817,7 @@
         this._searcher,
       );
       this._resultsBox = el("div", { class: "results" });
+      this._regulars = el("div", { class: "chips regulars", role: "group" });
       this._rows = el("div", { class: "rows" });
       this._bought = el("div", { class: "bought" });
       this._note = el("div", { class: "note" });
@@ -885,6 +895,7 @@
         ),
         this._chips,
         this._form,
+        this._regulars,
         this._resultsBox,
         this._rows,
         this._bought,
@@ -908,6 +919,7 @@
       this._shopClose.setAttribute("aria-label", this._t("close"));
       this._shopper.setAttribute("aria-label", this._t("shop"));
       this._shop.setAttribute("aria-label", this._t("shop"));
+      this._regulars.setAttribute("aria-label", this._t("often"));
       this._input.placeholder = this._t("search");
       this._input.setAttribute("aria-label", this._t("search"));
       this._searcher.setAttribute("aria-label", this._t("search"));
@@ -1208,8 +1220,74 @@
       return box;
     }
 
+    // What is bought often and is not on the list: one tap adds it. Shown
+    // while nothing is typed and no search is open.
+    _drawRegulars() {
+      const view = this._view;
+      const quiet =
+        !this._input.value.trim() &&
+        !this._searching &&
+        this._results === null &&
+        !this._picking;
+      const regulars = (quiet && view && view.regulars) || [];
+      const key = (regular) => `often:${regular.id || regular.name}`;
+      const held =
+        this.shadowRoot.activeElement &&
+        this._regulars.contains(this.shadowRoot.activeElement) &&
+        this.shadowRoot.activeElement.dataset.key;
+      // Only someone on the keyboard is moved to the field: after a tap it
+      // would open the phone's keyboard.
+      const keys = held && this._byKeys(this.shadowRoot.activeElement);
+      this._regulars.replaceChildren(
+        ...regulars.map((regular) =>
+          el("button", {
+            type: "button",
+            class: `chip often${this._adding === key(regular) ? " busy" : ""}`,
+            "data-key": key(regular),
+            "aria-disabled": this._adding ? "true" : undefined,
+            onclick: () => this._addRegular(regular, key(regular)),
+            text: regular.name,
+          }),
+        ),
+      );
+      if (held) {
+        // The chosen chip is on the list now and left: the keyboard's
+        // focus goes to the search field, not to the page.
+        const again = [...this._regulars.children].find(
+          (chip) => chip.dataset.key === held,
+        );
+        if (again) again.focus();
+        else if (keys) this._input.focus();
+      }
+    }
+
+    // Whether the element has the focus by the keyboard, not by a tap.
+    _byKeys(element) {
+      return element.matches(":focus-visible");
+    }
+
+    _addRegular(regular, key) {
+      if (this._adding) return;
+      this._adding = key;
+      const entity = this._config.entity;
+      this._drawRegulars();
+      // A product goes in as a search's would; words as they were written.
+      const sent = regular.id
+        ? this._send("adifli/add", { product_id: regular.id }).catch((error) =>
+            this._say(error),
+          )
+        : this._service("add_item", { item: regular.name });
+      sent.then(() => {
+        // Another list was set meanwhile: its own add is not ended by this.
+        if (entity !== this._config.entity) return;
+        this._adding = null;
+        this._drawResults();
+      });
+    }
+
     _drawResults() {
       if (!this._card) return;
+      this._drawRegulars();
       // A pick stays open, with what it is for, until it is closed.
       const open =
         this._searching || this._results !== null || Boolean(this._picking);

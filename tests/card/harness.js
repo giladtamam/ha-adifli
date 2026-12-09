@@ -1005,6 +1005,116 @@ const TESTS = {
     check(!$($(plain, "dialog.shop"), ".aisle"), "no headings");
   },
 
+  async "the regulars are chips under an empty search field, one tap each"() {
+    const view = copy(VIEW);
+    view.regulars = [
+      { id: "p7", name: "קוטג' 5% תנובה" },
+      { id: null, name: "נרות שבת" },
+    ];
+    const hass = fakeHass("en");
+    const card = await mount(hass, view);
+    const chips = () => $$(card, ".regulars .chip");
+    check($(card, ".regulars").getAttribute("aria-label") === "Bought often", "the group's name");
+    check(chips().map((chip) => chip.textContent).join("|") === "קוטג' 5% תנובה|נרות שבת", "two chips");
+    // A product goes in by its id, with no search.
+    chips()[0].focus();
+    chips()[0].click();
+    check(chips()[0].matches(".busy") && chips()[1].getAttribute("aria-disabled") === "true", "busy");
+    chips()[1].click();
+    check(card.shadowRoot.activeElement === chips()[0], "the keyboard stays on the chip");
+    await wait();
+    const adds = sentOf(hass, "adifli/add");
+    check(adds.length === 1 && adds[0].product_id === "p7" && !("replaces" in adds[0]), "the product, once");
+    check(hass.services.length === 0 && !sentOf(hass, "adifli/search").length, "nothing else");
+    // Words go in as they were written.
+    chips()[1].click();
+    await wait();
+    const call = hass.services[0];
+    check(call.service === "add_item" && call.data.item === "נרות שבת", "the words");
+    check(call.target.entity_id === ENTITY, "to this list");
+    // Typing, and an open search, hide them; an emptied field brings them back.
+    $(card, "input").value = "ח";
+    $(card, "input").dispatchEvent(new Event("input"));
+    check(chips().length === 0, "hidden while typing");
+    $(card, "input").value = "";
+    $(card, "input").dispatchEvent(new Event("input"));
+    check(chips().length === 2, "back with an empty field");
+    await search(card, "חלב");
+    check(chips().length === 0, "hidden with results open");
+    // On the list now: Adifli leaves it out of the next view.
+    const next = copy(view);
+    next.regulars = [view.regulars[1]];
+    hass.subscriptions[0].callback({ view: next });
+    $(card, ".round[aria-label='Close']").click();
+    check(chips().length === 1 && chips()[0].textContent === "נרות שבת", "the view decides");
+  },
+
+  async "a tapped regular that left gives the keyboard to the search field"() {
+    const view = copy(VIEW);
+    view.regulars = [{ id: "p7", name: "קוטג'" }, { id: null, name: "נרות" }];
+    const hass = fakeHass("en");
+    const card = await mount(hass, view);
+    const chip = $(card, ".regulars .chip");
+    chip.focus();
+    chip.click();
+    await wait();
+    // Adifli has it: the next view offers only the other one.
+    hass.subscriptions[0].callback({ view: { ...copy(view), regulars: [view.regulars[1]] } });
+    check(card.shadowRoot.activeElement === $(card, "input"), "on the search field");
+    check($$(card, ".regulars .chip").length === 1, "one chip left");
+    // After a tap the field is left alone: focusing it opens the phone's keyboard.
+    const tapped = await mount(fakeHass("en"), view);
+    tapped._byKeys = () => false;
+    $(tapped, ".regulars .chip").focus();
+    $(tapped, ".regulars .chip").click();
+    await wait();
+    tapped.hass.subscriptions[0].callback({ view: { ...copy(view), regulars: [view.regulars[1]] } });
+    check(tapped.shadowRoot.activeElement !== $(tapped, "input"), "not on the field after a tap");
+    const asked = [];
+    const byKeys = customElements.get("adifli-list-card").prototype._byKeys;
+    check(byKeys({ matches: (rule) => asked.push(rule) > 0 }) && asked[0] === ":focus-visible", "by :focus-visible");
+  },
+
+  async "a regular answered after another list was set leaves that list's add alone"() {
+    const view = copy(VIEW);
+    view.regulars = [{ id: "p7", name: "קוטג'" }];
+    const hass = fakeHass("en");
+    const answers = [];
+    hass.answers["adifli/add"] = () => new Promise((resolve) => { answers.push(resolve); });
+    const card = await mount(hass, view);
+    $(card, ".regulars .chip").click();
+    await wait();
+    card.setConfig({ entity: OTHER });
+    await wait();
+    hass.subscriptions.at(-1).callback({ view: copy(view) });
+    $(card, ".regulars .chip").click();
+    await wait();
+    check($(card, ".regulars .chip").matches(".busy"), "the new list's add is on its way");
+    answers[0](null);
+    await wait();
+    check($(card, ".regulars .chip").matches(".busy"), "the old answer did not end it");
+    answers[1](null);
+    await wait();
+    check(!$(card, ".regulars .chip").matches(".busy"), "its own answer does");
+  },
+
+  async "a regular Adifli refuses says so, and a view without regulars shows none"() {
+    const view = copy(VIEW);
+    view.regulars = [{ id: "p7", name: "קוטג'" }];
+    const hass = fakeHass("en");
+    hass.answers["adifli/add"] = () => {
+      throw { code: "home_assistant_error", message: "Adifli said no" };
+    };
+    const card = await mount(hass, view);
+    $(card, ".regulars .chip").click();
+    await wait();
+    check(hass.toasts.length === 1 && hass.toasts[0] === "Adifli said no", "said");
+    check(!$(card, ".regulars .chip").matches(".busy"), "can be tapped again");
+    const old = await mount(fakeHass("en"));
+    check(!$(old, ".regulars .chip"), "none");
+    check(getComputedStyle($(old, ".regulars")).display === "none", "and no gap");
+  },
+
   async "the keyboard in shopping mode stays on its item, whatever arrives"() {
     const hass = fakeHass("en");
     const card = await mount(hass, SHOP_VIEW);

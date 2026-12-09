@@ -38,7 +38,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: AdifliConfigEntry) -> bo
     await coordinator.async_config_entry_first_refresh()
     coordinator.news = News(hass, entry, coordinator)
     await coordinator.news.async_load()
-    coordinator.habits = Habits(hass, entry)
+    coordinator.habits = Habits(hass, entry, coordinator)
     await coordinator.habits.async_load()
     coordinator.images = Images(hass, entry, coordinator)
     await coordinator.images.async_load()
@@ -59,6 +59,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: AdifliConfigEntry) -> bo
     entry.async_on_unload(coordinator.async_add_listener(coordinator.news.announce))
     coordinator.news.announce()
     entry.async_on_unload(coordinator.async_add_listener(coordinator.images.after_poll))
+    entry.async_on_unload(coordinator.async_add_listener(coordinator.habits.after_poll))
+    coordinator.habits.after_poll()
     coordinator.images.after_poll()
     return True
 
