@@ -1049,6 +1049,44 @@ const TESTS = {
     check(chips().length === 1 && chips()[0].textContent === "נרות שבת", "the view decides");
   },
 
+  async "a tapped regular that left gives the keyboard to the search field"() {
+    const view = copy(VIEW);
+    view.regulars = [{ id: "p7", name: "קוטג'" }, { id: null, name: "נרות" }];
+    const hass = fakeHass("en");
+    const card = await mount(hass, view);
+    const chip = $(card, ".regulars .chip");
+    chip.focus();
+    chip.click();
+    await wait();
+    // Adifli has it: the next view offers only the other one.
+    hass.subscriptions[0].callback({ view: { ...copy(view), regulars: [view.regulars[1]] } });
+    check(card.shadowRoot.activeElement === $(card, "input"), "on the search field");
+    check($$(card, ".regulars .chip").length === 1, "one chip left");
+  },
+
+  async "a regular answered after another list was set leaves that list's add alone"() {
+    const view = copy(VIEW);
+    view.regulars = [{ id: "p7", name: "קוטג'" }];
+    const hass = fakeHass("en");
+    const answers = [];
+    hass.answers["adifli/add"] = () => new Promise((resolve) => { answers.push(resolve); });
+    const card = await mount(hass, view);
+    $(card, ".regulars .chip").click();
+    await wait();
+    card.setConfig({ entity: OTHER });
+    await wait();
+    hass.subscriptions.at(-1).callback({ view: copy(view) });
+    $(card, ".regulars .chip").click();
+    await wait();
+    check($(card, ".regulars .chip").matches(".busy"), "the new list's add is on its way");
+    answers[0](null);
+    await wait();
+    check($(card, ".regulars .chip").matches(".busy"), "the old answer did not end it");
+    answers[1](null);
+    await wait();
+    check(!$(card, ".regulars .chip").matches(".busy"), "its own answer does");
+  },
+
   async "a regular Adifli refuses says so, and a view without regulars shows none"() {
     const view = copy(VIEW);
     view.regulars = [{ id: "p7", name: "קוטג'" }];

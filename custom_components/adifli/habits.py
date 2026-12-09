@@ -122,7 +122,8 @@ class Habits:
                     # is off the lists.
                     "imageUrl": picture or (known and known["product"]["imageUrl"]),
                     "pricingUnit": "kg"
-                    if item["estimatedWeightKg"] is not None
+                    if product_id.endswith(":kg")
+                    or item["estimatedWeightKg"] is not None
                     else "each",
                 }
             }
@@ -143,9 +144,22 @@ class Habits:
         Not a ticked one either: what was just bought is not offered again
         before the bought items are cleared.
         """
-        to_buy = {bought_key(item) for item in items}
+        on_list = {bought_key(item) for item in items}
+
+        def listed(key: str) -> bool:
+            if key in on_list:
+                return True
+            # Words whose picked product is on the list: "חלב" was ticked
+            # for weeks, and now the milk picked for it stands there.
+            pick = self._picks.get(key.removeprefix("text:"))
+            return (
+                key.startswith("text:")
+                and pick is not None
+                and pick["product"]["id"] in on_list
+            )
+
         often = sorted(
-            ((key, known) for key, known in self._bought.items() if key not in to_buy),
+            ((key, known) for key, known in self._bought.items() if not listed(key)),
             key=lambda pair: (pair[1]["count"], pair[1]["at"]),
             reverse=True,
         )

@@ -1533,6 +1533,110 @@ async def test_a_product_no_price_read_named_is_not_counted_and_a_picture_is_kep
     )
 
 
+async def test_a_list_back_from_404_and_an_item_that_arrives_ticked_do_not_count(
+    hass: HomeAssistant, api, entry, hass_storage, freezer
+) -> None:
+    await setup(hass, entry)
+    api.clear_requests()
+    api.get(LIST_URL, status=404)
+    api.get(PRICES_URL, status=404)
+    await tick(hass, freezer)
+    # Back, with the milk ticked meanwhile: only a baseline.
+    adifli_has(api, with_done(MILK))
+    await tick(hass, freezer)
+    assert f"{DOMAIN}.{entry.entry_id}.habits" not in hass_storage
+
+    # Added and ticked on the phone between two polls, and an item of no
+    # words: nobody saw the first unticked, and the second has no key.
+    arrived = free_text("d4000000-0000-4000-8000-000000000001", "סבון", done=True)
+    blank = free_text("d4000000-0000-4000-8000-000000000002", "  ")
+    adifli_has(api, [*with_done(MILK), arrived, blank])
+    await tick(hass, freezer)
+    adifli_has(api, [*with_done(MILK, TOMATOES), arrived, {**blank, "done": True}])
+    await tick(hass, freezer)
+
+    assert list(bought(hass_storage, entry)) == [TOMATOES_PRODUCT]
+
+
+async def test_the_day_is_home_assistants_local_day(
+    hass: HomeAssistant, api, entry, hass_storage, freezer
+) -> None:
+    await hass.config.async_set_time_zone("Asia/Jerusalem")
+    # 23:28 in Israel.
+    freezer.move_to("2026-12-09 21:28:00+00:00")
+    await setup(hass, entry)
+    adifli_has(api, with_done(MILK))
+    await tick(hass, freezer)
+    adifli_has(api, with_done())
+    await tick(hass, freezer)
+    # 00:10 the next day there; the same day in UTC.
+    adifli_has(api, with_done(MILK))
+    await tick(hass, freezer, minutes=40)
+
+    counted = bought(hass_storage, entry)[MILK_PRODUCT]
+    assert (counted["count"], counted["day"]) == (2, "2026-12-10")
+
+
+async def test_a_product_counted_before_keeps_its_name_and_picture(
+    hass: HomeAssistant, api, entry, hass_storage, freezer
+) -> None:
+    hass_storage[f"{DOMAIN}.{entry.entry_id}.habits"] = {
+        "version": 1,
+        "data": {
+            "picks": {},
+            "bought": {
+                MILK_PRODUCT: {
+                    "count": 2,
+                    "day": "2026-12-01",
+                    "at": "2026-12-01T10:00:00+00:00",
+                    "product": suggestion(MILK_PRODUCT, "חלב ישן", imageUrl=PICTURE),
+                }
+            },
+        },
+    }
+    # No price read names it this time, and its picture is not known.
+    api.clear_requests()
+    api.get(LIST_URL, json=fixture("list"))
+    api.get(PRICES_URL, status=503)
+    await setup(hass, entry)
+    api.clear_requests()
+    api.get(LIST_URL, json={**fixture("list"), "items": with_done(MILK)})
+    api.get(PRICES_URL, status=503)
+    await tick(hass, freezer)
+
+    counted = bought(hass_storage, entry)[MILK_PRODUCT]
+    assert counted["count"] == 3
+    assert counted["product"]["nameHe"] == "חלב ישן"
+    assert counted["product"]["imageUrl"] == PICTURE
+
+
+async def test_words_whose_picked_product_is_on_the_list_are_not_offered(
+    hass: HomeAssistant, api, entry, hass_ws_client, hass_storage
+) -> None:
+    hass_storage[f"{DOMAIN}.{entry.entry_id}.habits"] = {
+        "version": 1,
+        "data": {
+            "picks": {
+                "חלב": {
+                    "product": suggestion(MILK_PRODUCT, "חלב 3% 1 ליטר"),
+                    "at": "2026-12-01T10:00:00+00:00",
+                }
+            },
+            "bought": {"text:חלב": {**regular(0, 9), "name": "חלב"}},
+        },
+    }
+    await setup(hass, entry)
+    # The milk picked for "חלב" is on the list.
+    assert (await subscribed(await hass_ws_client(hass)))["regulars"] == []
+
+    adifli_has(api, with_done(without=(MILK,)))
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert (await subscribed(await hass_ws_client(hass)))["regulars"] == [
+        {"id": None, "name": "חלב"}
+    ]
+
+
 def regular(number: int, count: int) -> dict:
     return {
         "count": count,
@@ -1571,7 +1675,16 @@ async def test_the_regulars_are_the_8_bought_most_and_of_equals_the_latest(
 async def test_a_regular_product_is_added_with_no_search_and_300_keys_are_kept(
     hass: HomeAssistant, api, entry, hass_ws_client, hass_storage, freezer
 ) -> None:
-    kept = {f"text:מוצר {number}": regular(number % 60, 1) for number in range(299)}
+    kept = {
+        # The least recently bought of all, until it is bought again.
+        MILK_PRODUCT: {
+            "count": 1,
+            "day": "2026-11-01",
+            "at": "2026-11-01T10:00:00+00:00",
+            "product": suggestion(MILK_PRODUCT, "חלב 3% 1 ליטר"),
+        },
+        **{f"text:מוצר {number}": regular(number % 60, 1) for number in range(298)},
+    }
     kept[CUCUMBERS] = {
         **regular(0, 4),
         "product": suggestion(CUCUMBERS, "מלפפונים", imageUrl=PICTURE),
@@ -1597,13 +1710,17 @@ async def test_a_regular_product_is_added_with_no_search_and_300_keys_are_kept(
     )
     assert not searches(api)
 
-    # One more key: the least recently bought leaves.
+    # The milk is bought again, then one more key: the least recently
+    # bought leaves, and that is not the milk any more.
     adifli_has(api, with_done(MILK))
+    await tick(hass, freezer)
+    adifli_has(api, with_done(MILK, TOMATOES))
     await tick(hass, freezer)
     now = bought(hass_storage, entry)
     assert len(now) == 300
     assert "text:מוצר 0" not in now
-    assert list(now)[-1] == MILK_PRODUCT
+    assert list(now)[-2:] == [MILK_PRODUCT, TOMATOES_PRODUCT]
+    assert now[MILK_PRODUCT]["count"] == 2
 
 
 def test_the_card_is_one_file_of_a_readable_length() -> None:

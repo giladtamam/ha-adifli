@@ -230,7 +230,7 @@
     .sheetrows .row.mine .name { font-weight: 600; }
     .chips button.chip { min-height: 28px; }
     .regulars { margin-top: 8px; }
-    .chip.often { min-height: 28px; max-width: 100%; overflow: hidden;
+    .chip.often { min-height: 28px; max-width: min(100%, 14em); overflow: hidden;
       text-overflow: ellipsis; white-space: nowrap; font: inherit;
       font-size: 0.85rem; color: var(--primary-text-color);
       background: none; border: 1px solid var(--divider-color); }
@@ -1248,16 +1248,19 @@
         ),
       );
       if (held) {
+        // The chip that was tapped is on the list now and left: the
+        // keyboard goes to the search field, not to the page.
         const again = [...this._regulars.children].find(
           (chip) => chip.dataset.key === held,
         );
-        if (again) again.focus();
+        (again || this._input).focus();
       }
     }
 
     _addRegular(regular, key) {
       if (this._adding) return;
       this._adding = key;
+      const entity = this._config.entity;
       this._drawRegulars();
       // A product goes in as a search's would; words as they were written.
       const sent = regular.id
@@ -1266,6 +1269,8 @@
           )
         : this._service("add_item", { item: regular.name });
       sent.then(() => {
+        // Another list was set meanwhile: its own add is not ended by this.
+        if (entity !== this._config.entity) return;
         this._adding = null;
         this._drawResults();
       });
