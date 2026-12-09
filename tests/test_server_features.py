@@ -4,6 +4,7 @@ while it does not. See docs/plan.md, v0.7."""
 from __future__ import annotations
 
 from datetime import timedelta
+from unittest.mock import patch
 
 import pytest
 from freezegun.api import FrozenDateTimeFactory
@@ -11,6 +12,7 @@ from homeassistant.config_entries import SOURCE_REAUTH
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
+from custom_components.adifli import images
 from custom_components.adifli.api import (
     AdifliClient,
     AdifliError,
@@ -20,17 +22,29 @@ from custom_components.adifli.api import (
 )
 from custom_components.adifli.const import API_URL
 
-from .conftest import LIST_ID, LIST_URL, PRICES_URL, TOKEN, fixture
+from .conftest import CATALOG_URL, LIST_ID, LIST_URL, PRICES_URL, TOKEN, fixture
 from .test_card import (
+    COFFEE,
     COFFEE_PRODUCT,
     COTTAGE,
     CUCUMBERS,
+    MILK,
     MILK_PRODUCT,
+    NEW_ITEM,
     PICTURE,
     RESOLVE_URL,
+    TODO,
+    TOMATOES,
+    TOMATOES_PRODUCT,
+    adifli_has,
     ask,
+    by_id,
     found,
+    items,
+    searches,
+    subscribed,
     suggestion,
+    tick,
 )
 
 PRICED_URL = f"{API_URL}/v1/lists/prices"
@@ -100,6 +114,7 @@ def forbidden(code: str | None) -> Forbidden:
 async def test_only_that_one_403_closes_a_feature_and_only_that_feature(
     hass: HomeAssistant, api, entry
 ) -> None:
+    api.catalog = []
     await setup(hass, entry)
     coordinator = entry.runtime_data
 
@@ -431,10 +446,6 @@ def suggestion_reads(api) -> list[dict]:
     ]
 
 
-def searches(api) -> list[dict]:
-    return [call[2] for call in api.mock_calls if str(call[1]) == RESOLVE_URL]
-
-
 def suggestions_answer(api, text: str, branch: str | None = MY_BRANCH, **answer):
     api.get(
         SUGGESTIONS_URL,
@@ -592,3 +603,201 @@ async def test_without_my_branch_the_typing_asks_all_the_catalog(
 
     assert suggestion_reads(api) == [{"q": "קוטג"}]
     assert typed["result"] == {"products": [], "full": False}
+
+
+# ---- pictures and product types: one catalog read per list ----
+
+
+def of_catalog(product_id: str, **fields) -> dict:
+    """A product of `listCatalogProductsWithPicturesResponseSchema`."""
+    return {
+        "exactProductId": product_id,
+        "nameHe": "מוצר",
+        "conceptHe": None,
+        "imageUrl": None,
+        **fields,
+    }
+
+
+def catalog_reads(api) -> int:
+    return sum(1 for call in api.mock_calls if str(call[1]) == CATALOG_URL)
+
+
+async def looked(hass: HomeAssistant) -> None:
+    """Let a round of barcode searches, if one started, run to its end."""
+    with patch.object(images, "APART", 0):
+        await hass.async_block_till_done(wait_background_tasks=True)
+
+
+@pytest.mark.pictures
+async def test_the_pictures_come_in_one_read_and_no_barcode_is_searched(
+    hass: HomeAssistant, api, entry, hass_ws_client
+) -> None:
+    api.catalog = [
+        of_catalog(MILK_PRODUCT, imageUrl=PICTURE),
+        of_catalog(TOMATOES_PRODUCT, imageUrl="http://not.safe/x.jpg"),
+        of_catalog(COFFEE_PRODUCT),
+    ]
+    api.post(RESOLVE_URL, json=found())
+
+    await setup(hass, entry)
+    await looked(hass)
+
+    assert catalog_reads(api) == 1
+    assert not searches(api)
+    shown = by_id(await subscribed(await hass_ws_client(hass)))
+    assert shown[MILK]["image"] == PICTURE
+    assert shown[TOMATOES]["image"] is None
+    assert shown[COFFEE]["image"] is None
+    # Kept on the disk, as the pictures of the barcode searches are.
+    assert entry.runtime_data.images.of(MILK_PRODUCT) == PICTURE
+
+
+@pytest.mark.pictures
+async def test_the_catalog_is_read_every_15_minutes_and_when_the_products_change(
+    hass: HomeAssistant, api, entry, hass_ws_client, freezer: FrozenDateTimeFactory
+) -> None:
+    api.catalog = [of_catalog(MILK_PRODUCT)]
+    await setup(hass, entry)
+
+    for _ in range(14):
+        await tick(hass, freezer)
+    assert catalog_reads(api) == 1
+    await tick(hass, freezer)
+    assert catalog_reads(api) == 2
+
+    # Another amount is the same products: no read.
+    changed = items()
+    changed[0]["quantity"] = 5
+    adifli_has(api, changed)
+    await tick(hass, freezer)
+    assert catalog_reads(api) == 0
+
+    # A new product is read about at once, and its picture shows.
+    api.catalog = [of_catalog(COTTAGE, imageUrl=PICTURE)]
+    adifli_has(
+        api,
+        [
+            *changed,
+            {**changed[0], "id": NEW_ITEM, "exactProductId": COTTAGE},
+        ],
+    )
+    await tick(hass, freezer)
+    await looked(hass)
+
+    assert catalog_reads(api) == 1
+    assert not searches(api)
+    shown = by_id(await subscribed(await hass_ws_client(hass)))
+    assert shown[NEW_ITEM]["image"] == PICTURE
+
+
+@pytest.mark.pictures
+async def test_a_server_without_the_catalog_read_gets_barcode_searches_as_before(
+    hass: HomeAssistant, api, entry, hass_ws_client, freezer: FrozenDateTimeFactory
+) -> None:
+    api.post(RESOLVE_URL, json=found(suggestion(MILK_PRODUCT, "חלב", imageUrl=PICTURE)))
+
+    with patch.object(images, "APART", 0):
+        await setup(hass, entry)
+        await looked(hass)
+
+    # Asked once; then as v0.6: each product by its barcode.
+    assert catalog_reads(api) == 1
+    assert len(searches(api)) == 3
+    shown = by_id(await subscribed(await hass_ws_client(hass)))
+    assert shown[MILK]["image"] == PICTURE
+
+    # Not asked again for a day, also when the products change.
+    adifli_has(api, items()[:2])
+    api.post(RESOLVE_URL, json=found())
+    for _ in range(20):
+        await tick(hass, freezer)
+    await tick(hass, freezer, hours=23, minutes=39)
+    assert catalog_reads(api) == 0
+    await tick(hass, freezer)
+    assert catalog_reads(api) == 1
+
+    # A reload asks at once.
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert catalog_reads(api) == 2
+
+
+@pytest.mark.pictures
+@pytest.mark.parametrize("status", [403, 429, 503, 404])
+async def test_a_catalog_read_that_fails_another_way_fails_no_poll_and_closes_nothing(
+    hass: HomeAssistant, api, entry, freezer: FrozenDateTimeFactory, status
+) -> None:
+    api.catalog = status
+    api.post(RESOLVE_URL, json=found())
+
+    await setup(hass, entry)
+    await looked(hass)
+
+    coordinator = entry.runtime_data
+    assert coordinator.last_update_success
+    assert coordinator.allows("pictures")
+    # The barcode searches are for a server that has no catalog read.
+    assert not searches(api)
+    assert hass.states.get(TODO).state == "3"
+
+    # It waits for the next quarter of an hour, then it is asked again.
+    for _ in range(14):
+        await tick(hass, freezer)
+    assert catalog_reads(api) == 1
+    api.catalog = [of_catalog(MILK_PRODUCT, imageUrl=PICTURE)]
+    await tick(hass, freezer)
+    assert catalog_reads(api) == 2
+    assert coordinator.images.of(MILK_PRODUCT) == PICTURE
+
+
+async def test_a_picture_a_search_gave_stays_when_the_catalog_has_none(
+    hass: HomeAssistant, api, entry, freezer: FrozenDateTimeFactory
+) -> None:
+    api.catalog = [of_catalog(MILK_PRODUCT)]
+    await setup(hass, entry)
+    await entry.runtime_data.images.keep(MILK_PRODUCT, PICTURE)
+
+    await tick(hass, freezer, minutes=15)
+
+    assert catalog_reads(api) == 2
+    assert entry.runtime_data.images.of(MILK_PRODUCT) == PICTURE
+
+
+async def test_what_a_product_is_decides_its_aisle_before_its_name(
+    hass: HomeAssistant, api, entry, hass_ws_client
+) -> None:
+    api.catalog = [
+        # "עגבניות" by its name is fruit and vegetables.
+        of_catalog(TOMATOES_PRODUCT, conceptHe="יוגורט"),
+        # A type no aisle knows leaves the name to decide.
+        of_catalog(MILK_PRODUCT, conceptHe="דבר מה"),
+        of_catalog(COFFEE_PRODUCT),
+    ]
+    await setup(hass, entry)
+
+    shown = by_id(await subscribed(await hass_ws_client(hass)))
+
+    assert shown[TOMATOES]["aisle"] == "dairy"
+    assert shown[MILK]["aisle"] == "dairy"
+    assert shown[COFFEE]["aisle"] == "pantry"
+
+
+async def test_on_a_server_without_the_catalog_read_the_aisles_are_by_name(
+    hass: HomeAssistant, api, entry, hass_ws_client
+) -> None:
+    await setup(hass, entry)
+
+    shown = by_id(await subscribed(await hass_ws_client(hass)))
+
+    assert shown[TOMATOES]["aisle"] == "produce"
+
+
+async def test_a_list_with_no_catalog_product_asks_the_catalog_nothing(
+    hass: HomeAssistant, api, entry
+) -> None:
+    adifli_has(api, [items()[2]])
+
+    await setup(hass, entry)
+
+    assert catalog_reads(api) == 0

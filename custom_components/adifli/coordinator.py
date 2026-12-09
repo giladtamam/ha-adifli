@@ -119,6 +119,18 @@ class _Prices:
     reads: int = 0
 
 
+@dataclass
+class _Catalog:
+    """What the catalog said of one list's products: pictures and types."""
+
+    # By product id, as `catalog_products` gave them.
+    products: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # The products the last read was for, so a changed list is read at once.
+    key: frozenset[str] | None = None
+    attempted_at: datetime | None = None
+    missed: bool = False
+
+
 class AdifliCoordinator(DataUpdateCoordinator[dict[str, ListState | None]]):
     """Data by list id; None for a list that is gone from Adifli."""
 
@@ -136,6 +148,10 @@ class AdifliCoordinator(DataUpdateCoordinator[dict[str, ListState | None]]):
         )
         self.client = client
         self._prices: dict[str, _Prices] = {}
+        self._catalogs: dict[str, _Catalog] = {}
+        # Whether the server answered a catalog read since this start: it
+        # has ticket 311, which opens the price alerts with the pictures.
+        self.catalog_read = False
         # The account's price alerts as last read; None until read once.
         self.alerts: list[dict[str, Any]] | None = None
         self.alert_reads = 0
@@ -180,6 +196,24 @@ class AdifliCoordinator(DataUpdateCoordinator[dict[str, ListState | None]]):
     def names(self, list_id: str) -> dict[str, str]:
         """Catalog product names by item id, as the price reads gave them."""
         return self._prices[list_id].names if list_id in self._prices else {}
+
+    def catalog(self) -> dict[str, dict[str, Any]]:
+        """What the catalog said of the products on the lists, by product."""
+        return {
+            product_id: product
+            for catalog in self._catalogs.values()
+            for product_id, product in catalog.products.items()
+        }
+
+    def concepts(self, list_id: str) -> dict[str, str]:
+        """What each product of the list is ("יוגורט"), where the catalog
+        knows: an aisle by the type, before the name."""
+        catalog = self._catalogs.get(list_id)
+        return {
+            product_id: product["conceptHe"]
+            for product_id, product in (catalog.products if catalog else {}).items()
+            if product["conceptHe"]
+        }
 
     async def write(self, change: Callable[[], Awaitable[Any]]) -> Any:
         """Write to Adifli, say why when it fails, and read the lists again."""
@@ -431,12 +465,52 @@ class AdifliCoordinator(DataUpdateCoordinator[dict[str, ListState | None]]):
                 data[list_id] = ListState(
                     current, await self._pricing(household_id, list_id, current)
                 )
+                await self._catalog(household_id, list_id, current)
             await self._read_alerts()
         except AuthExpired as error:
             raise ConfigEntryAuthFailed from error
         except AdifliError as error:
             raise UpdateFailed(str(error)) from error
         return data
+
+    async def _catalog(
+        self, household_id: str, list_id: str, current: dict[str, Any]
+    ) -> None:
+        """Read the pictures and types of the list's products: on the prices'
+        clock, and at once when the products changed. Never fails a poll."""
+        if not self.allows("pictures"):
+            return
+        catalog = self._catalogs.setdefault(list_id, _Catalog())
+        key = frozenset(
+            item["exactProductId"]
+            for item in current["items"]
+            if item["exactProductId"]
+        )
+        now = dt_util.utcnow()
+        due = (
+            catalog.attempted_at is None
+            or now - catalog.attempted_at >= PRICES_INTERVAL
+            # A failed read waits for the next interval.
+            or (key != catalog.key and not catalog.missed)
+        )
+        if not due or not key:
+            return
+        catalog.attempted_at = now
+        try:
+            products = await self.client.catalog_products(household_id, list_id)
+        except AuthExpired:
+            raise
+        except AdifliError as error:
+            catalog.missed = True
+            if self.closes("pictures", error):
+                # As v0.6: the pictures come one barcode search at a time.
+                catalog.products = {}
+            _LOGGER.debug("Catalog products of list %s not read: %s", list_id, error)
+            return
+        catalog.missed = False
+        catalog.key = key
+        catalog.products = {product["exactProductId"]: product for product in products}
+        self.catalog_read = True
 
     async def _read_alerts(self) -> None:
         """The price alerts, on the prices' clock; a miss waits a round."""

@@ -109,7 +109,11 @@ def _branches(pricing: dict[str, Any] | None, mine: str | None) -> list[dict[str
 
 
 def view(
-    state: ListState | None, names: dict[str, str], images, habits=None
+    state: ListState | None,
+    names: dict[str, str],
+    images,
+    habits=None,
+    concepts: dict[str, str] | None = None,
 ) -> dict[str, Any] | None:
     """What the card shows of a list; None for a list gone from Adifli."""
     if state is None:
@@ -147,8 +151,12 @@ def view(
                 if by_weight
                 else item["quantity"] or 1,
                 "by_weight": by_weight,
-                # By the name alone, for now (docs/plan.md, v0.6.1).
-                "aisle": aisle_for(name=state.item_name(item, names)),
+                # By what the product is, where the catalog said; else by
+                # its name.
+                "aisle": aisle_for(
+                    name=state.item_name(item, names),
+                    concept=(concepts or {}).get(product_id),
+                ),
                 "product": product_id is not None,
                 "image": images.of(product_id),
                 "total": price["estimatedTotal"] if price else None,
@@ -236,6 +244,7 @@ def subscribe(
             coordinator.names(list_id),
             coordinator.images,
             coordinator.habits,
+            coordinator.concepts(list_id),
         )
         if sent and sent[0] == current:
             return

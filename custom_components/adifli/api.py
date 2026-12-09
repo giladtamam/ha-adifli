@@ -147,6 +147,19 @@ class AdifliClient:
             "GET", f"/v1/households/{household_id}/lists/{list_id}/prices"
         )
 
+    async def catalog_products(
+        self, household_id: str, list_id: str
+    ) -> list[dict[str, Any]]:
+        """What the catalog knows of each product on the list, with its
+        picture: `{exactProductId, nameHe, conceptHe, imageUrl}`. Ticket 311."""
+        return (
+            await self._request(
+                "GET",
+                f"/v1/households/{household_id}/lists/{list_id}/catalog-products",
+                params={"pictures": "1"},
+            )
+        )["products"]
+
     async def add_item(
         self, household_id: str, list_id: str, item: dict[str, Any]
     ) -> dict[str, Any]:
