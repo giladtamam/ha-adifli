@@ -52,8 +52,50 @@ async def async_setup_card(hass: HomeAssistant) -> None:
         frontend.add_extra_js_url(hass, f"{CARD_URL}?v={VERSION}")
 
 
+BRANCHES_SHOWN = 8
+
+
+def _branches(pricing: dict[str, Any] | None, mine: str | None) -> list[dict[str, Any]]:
+    """The same basket at the nearby branches: what the items My Branch
+    prices cost at each. My Branch first, then those that have them all,
+    cheapest first (the first of them is the basket's `cheapest`), then the
+    others by how many they have."""
+    if not pricing or mine is None or not pricing["basket"]["myBranch"]:
+        return []
+    like = [
+        index
+        for index, item in enumerate(pricing["items"])
+        if item["myBranch"] is not None
+    ]
+    rows = []
+    for total in pricing["branches"]:
+        prices = [total["prices"][index] for index in like]
+        have = [Decimal(price) for price in prices if price is not None]
+        if not have:
+            continue
+        rows.append(
+            {
+                "chain": total["branch"]["chainName"],
+                "branch": total["branch"]["branchName"],
+                "total": format(sum(have, Decimal(0)), ".2f"),
+                "priced": len(have),
+                "of": len(like),
+                "mine": total["branch"]["id"] == mine,
+            }
+        )
+    rows.sort(
+        key=lambda row: (
+            not row["mine"],
+            row["priced"] != row["of"],
+            -row["priced"],
+            Decimal(row["total"]),
+        )
+    )
+    return rows[:BRANCHES_SHOWN]
+
+
 def view(
-    state: ListState | None, names: dict[str, str], images
+    state: ListState | None, names: dict[str, str], images, habits=None
 ) -> dict[str, Any] | None:
     """What the card shows of a list; None for a list gone from Adifli."""
     if state is None:
@@ -64,15 +106,22 @@ def view(
     basket = pricing["basket"] if current else None
     mine = basket["myBranch"] if basket else None
     cheapest = basket["cheapest"] if basket and mine else None
-    priced = (
-        {item["itemId"]: item["myBranch"] for item in pricing["items"]}
-        if current
-        else {}
-    )
+    priced = {item["itemId"]: item for item in pricing["items"]} if current else {}
+    to_buy = {
+        item["exactProductId"] for item in state.list["items"] if not item["done"]
+    }
     items = []
     for item in state.list["items"]:
-        price = None if item["done"] else priced.get(item["id"])
+        read = {} if item["done"] else priced.get(item["id"], {})
+        price = read.get("myBranch")
+        nearby = read.get("cheaperNearby")
         product_id = item["exactProductId"]
+        # A free-text item whose words were matched to a product before.
+        pick = (
+            habits.pick_for(item["householdProductName"])
+            if habits and product_id is None and not item["done"]
+            else None
+        )
         by_weight = item["estimatedWeightKg"] is not None
         promotion = price["promotion"] if price else None
         items.append(
@@ -88,6 +137,17 @@ def view(
                 "image": images.of(product_id),
                 "total": price["estimatedTotal"] if price else None,
                 "promotion": promotion["description"] if promotion else None,
+                "cheaper": {
+                    "chain": nearby["branch"]["chainName"],
+                    # None when My Branch does not sell it.
+                    "difference": nearby["difference"],
+                    "price": nearby["price"]["estimatedTotal"],
+                }
+                if nearby
+                else None,
+                "remembered": {"id": pick["id"], "name": pick["nameHe"]}
+                if pick and pick["id"] not in to_buy
+                else None,
             }
         )
     return {
@@ -102,6 +162,7 @@ def view(
         }
         if cheapest and Decimal(cheapest["saving"]) > 0
         else None,
+        "branches": _branches(pricing, my_branch["branch"]["id"]) if current else [],
         "items": items,
     }
 
@@ -154,6 +215,7 @@ def subscribe(
             (coordinator.data or {}).get(list_id),
             coordinator.names(list_id),
             coordinator.images,
+            coordinator.habits,
         )
         if sent and sent[0] == current:
             return
@@ -259,7 +321,10 @@ async def add(
     coordinator, household_id, list_id = _the_list(
         hass, connection, msg["entity_id"], POLICY_CONTROL
     )
-    product = coordinator.found.get(msg["product_id"])
+    # From a search, or remembered from an earlier pick.
+    product = coordinator.found.get(msg["product_id"]) or coordinator.habits.product(
+        msg["product_id"]
+    )
     if product is None:
         raise HomeAssistantError(translation_domain=DOMAIN, translation_key="refused")
     client = coordinator.client
@@ -271,17 +336,25 @@ async def add(
                 raise AdifliError(msg["replaces"])
             return matched_item(product, old)
 
+        words: list[str] = []
+
+        async def matched_and_noted(old: dict[str, Any]) -> dict[str, Any]:
+            words.append(old["householdProductName"] or "")
+            return await matched(old)
+
         # As Configure does it: amount, notes and place kept, and only an
         # item still to buy.
         await coordinator.replace_item(
             household_id,
             list_id,
             msg["replaces"],
-            matched,
+            matched_and_noted,
             name=product["nameHe"],
             only_open=True,
         )
         await coordinator.images.keep(product["id"], picture(product))
+        # The next item written with these words offers this product.
+        await coordinator.habits.remember_pick(words[0], product)
 
     async def change() -> None:
         # The list as it is now: the product may be on it since the search.

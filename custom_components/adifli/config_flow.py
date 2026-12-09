@@ -424,6 +424,8 @@ class PickProductsFlow(OptionsFlow):
             await coordinator.async_refresh()
             return await self._offer_items({"base": _failure(error)})
         self._picked = True
+        # The next item written with these words offers this product.
+        await coordinator.habits.remember_pick(self._chosen["name"], product)
         await coordinator.async_refresh()
         return await self._offer_items({})
 

@@ -719,7 +719,7 @@ images for all products", "should have autocomplete on search?"):
 ## v0.6 and v0.7: the next level
 
 The owner's ask (9 Dec 2026, "do all"): everything on the list below. Plan
-rev 2, after a 6/10 review. It is five steps: three need nothing from the
+rev 3, after reviews of 6 and 8. It is five steps: three need nothing from the
 server, one is a server ticket that only the owner deploys, and the last
 uses it.
 
@@ -740,9 +740,10 @@ behaves as v0.6 does.
    shows it under the price: "₪1.20 less at רמי לוי". A product My Branch
    does not sell shows where it is and for how much: "₪24.90 at רמי לוי".
 2. **Branches.** The chip at the top ("₪3.20 less at רמי לוי") becomes a
-   button. It opens the basket at the nearby branches, in the order Adifli
-   gives them, each with its total and how much of the list it has ("3 of 4
-   items"), My Branch marked. Read and close; nothing else.
+   button. It opens the same basket at the nearby branches: what the items
+   My Branch prices cost at each, My Branch first, then cheapest first. A
+   branch that lacks some of them says so ("2 of 3 items") and comes last.
+   Read and close; nothing else.
 3. **Remembered picks.** After a product was picked for the words "חלב"
    (in the card or in Configure), a new free-text item "חלב" shows a chip
    with that product's name. A tap puts the product in its place.
@@ -758,10 +759,15 @@ behaves as v0.6 does.
     from the price read's `cheaperNearby` (`difference` is null when My
     Branch has no price for it; `price` is the total there), and
     `remembered: {id, name} | null`.
-  - The view: `branches`, at most 8 in the server's own order with My
-    Branch always among them: `{chain, branch, total, complete, priced,
-    of, mine}`. The server's `basket.cheapest` stays the only source of the
-    chip's words, so the list and the chip cannot disagree.
+  - The view: `branches`, at most 8: `{chain, branch, total, priced, of,
+    mine}`. `total` is that branch's sum for exactly the items My Branch
+    prices (from `branches[].prices`, by index), which is how the server
+    computes `basket.cheapest`: so the cheapest row's total is the chip's
+    amount, and the list and the chip agree on screen. `of` is how many
+    items My Branch prices, `priced` how many of those the branch has. My
+    Branch is first, then the branches that have them all, cheapest first,
+    then the others by how many they have. Empty when My Branch prices
+    nothing.
 - **Habits** (`habits.py`), a third store file `adifli.<entry id>.habits`
   with a version number, removed with the entry. In v0.6.0 it holds only
   `picks`: per plain words (lower case, final letters folded, as `_plain`
@@ -778,10 +784,14 @@ behaves as v0.6 does.
 - **Branches** is a native `<dialog>` in the card's shadow root, opened
   with `showModal()`: the browser's top layer, so no ancestor of the card
   can clip it or sit above it, and Escape and the focus trap come with it.
+  The dialog element is built once; a view that arrives while it is open
+  redraws its rows in place, and it stays open at the same scroll position.
 - `getConfigForm` gains `direction` (`auto`, `ltr`, `rtl`).
 - The card stays one file with no build while it is under 1,600 lines; a
-  test fails above that, and the answer then is ES modules served from the
-  same folder, not a longer file. The JS first line and the manifest move
+  test fails above that. The first answer is to move work into Python (as
+  the aisles are); the second is ES modules served from the same folder,
+  and with them `tests/card/run.sh` serves the harness from a local http
+  server, since `file://` blocks modules. The JS first line and the manifest move
   to 0.6.0 together.
 
 ### v0.6.1: shopping mode
@@ -800,7 +810,10 @@ from view, "3 of 9" and the total at the top. Closing returns to the card.
   step stops and the owner hears what was seen; no `position: fixed`
   layer, and no `history.pushState` (a card taken off the page with the
   layer open would leave a dead entry in Home Assistant's router). Escape
-  and the close button close it. The Android companion app is the owner's
+  and the close button close it. The spike also ticks an item that fails
+  (the network off) with the dialog open: Home Assistant shows a failed
+  service call as a toast, which may sit under the top layer; if it does,
+  the dialog gets its own one-line error. The Android companion app is the owner's
   check, on his phone, before the release note says it works there.
 - **Aisles in Python** (`aisles.py`): a port of the phone app's table
   (`apps/customer-mobile/lib/shopping_mode/aisles.dart` in the Adifli repo:
@@ -833,7 +846,7 @@ is ticked most often and is not on the list now. A tap adds it.
   which forgets products off the lists.
 - **Counting.** A key counts when one of its items is unticked in one
   successful poll and ticked in the next, at most once per key per day
-  (a mis-tap ticked again, or the same product on two lists, is one). The
+  (Home Assistant's local date; a mis-tap ticked again, or the same product on two lists, is one). The
   first successful poll after a start, a reload, a failed poll, or a list
   back from 404 is only a baseline. An item first seen ticked does not
   count. At most 300 keys; the least recently bought leave first.
@@ -877,7 +890,10 @@ production, so only the owner merges.
   already names My Branch.
 - Measured in the ticket, not promised here: how long suggestions with a
   `branchId` take next to resolve (with a branch the route reads the
-  branch's catalog and gives no brand or size).
+  branch's catalog and gives no brand or size). The rule: typing moves to
+  suggestions for the fallback's sake whatever the time; if it is slower
+  than resolve by more than a second, it stays on resolve and the ticket
+  drops that route.
 
 ### v0.7: what the user sees, when the server has ticket 311
 
@@ -891,7 +907,9 @@ production, so only the owner merges.
 - **Price alert.** A bell on a product row. One tap sets an alert at
   Adifli's own one-tap target (a little under the lowest price around);
   the bell fills and shows the target. A tap on a filled bell removes the
-  alert. The existing event and blueprint (v0.4) do the telling.
+  alert, when the alert was set from this Home Assistant; one set on the
+  phone shows a filled bell that does nothing (its target is the phone's
+  to keep). The existing event and blueprint (v0.4) do the telling.
 
 ### v0.7: how
 
@@ -927,11 +945,14 @@ production, so only the owner merges.
   default applies, and `inAppOnly` so the phone does not also push what
   the Home Assistant event tells. Off: delete. The coordinates are Home
   Assistant's home location, the centre of the area the alert watches;
-  with none set the command is refused with its own message, and so are
+  a home never set is latitude and longitude both 0, and then the command
+  is refused with its own message, and so are
   `price_alert_limit_reached`, `price_alert_exists` and
   `price_alert_target_required` (no price around to go under). After a
   write the alerts are read again at once, not on their 15-minute clock.
-  The view marks rows `alert: {id, target} | null`. README: the home
+  The ids of the alerts this entry created are kept in the habits store;
+  only those are deleted from here. The view marks rows `alert: {id,
+  target, ours} | null`. README: the home
   location goes to Adifli when an alert is set, and only then.
 
 ### Not in these steps
@@ -945,22 +966,24 @@ production, so only the owner merges.
 ### Tests
 
 - v0.6.0 backend: the view's `cheaper` (with a difference; not sold at My
-  Branch; ticked item none), `branches` (server order kept, capped at 8
-  with My Branch kept, partial marked), `remembered` (by plain words with
+  Branch; ticked item none), `branches` (the like-basket totals, the cheapest row equal to
+  `basket.cheapest.amount`, the order, a branch lacking an item, the cap of
+  8, none without a My Branch basket), `remembered` (by plain words with
   final letters folded; not for a ticked item, a product row, or a product
   already to buy); picks written by `adifli/add` with `replaces` and by
   Configure; `adifli/add` by a remembered product; the 300 cap; the store's
   version; it survives a restart and a save of the other two stores, and
   leaves with the entry.
 - v0.6.0 card: the two cheaper lines; the chip opens Branches as a modal
-  dialog and Escape closes it; a card taken off the page with it open
+  dialog and Escape closes it; a view arriving while it is open keeps it
+  open at its scroll position with the new rows; a card taken off the page with it open
   closes it; the remembered chip sends `adifli/add` with `replaces`; each
   direction setting and auto by the first strong letter; the line cap.
 - v0.6.1: the Dart aisle cases in pytest; view order and keys; in the
   harness: groups in walking order with "other" last, a tick calls the
   service and the row leaves, the counter, a fake `navigator.wakeLock`
   asked and released, a refusal silent, a card taken off the page while
-  open. The spike's findings are written into this plan before the build.
+  open, a view arriving while open. The spike's findings are written into this plan before the build.
 - v0.6.2: a tick between two polls counts once; twice the same day once;
   the next day again; a start, a reload, a failed poll and a list back
   from 404 do not count; an item first seen ticked does not; the same
@@ -978,7 +1001,8 @@ production, so only the owner merges.
   a 429 and a 503 do not close it; prices joined to products, the 60 in 15
   minutes, the server's 429; pictures from the route and the barcode round
   staying quiet; `conceptHe` deciding an aisle; alerts: set, remove, the
-  three refusals, no home location, alerts read again after a write.
+  three refusals, a home at 0, 0, an alert from the phone not removed,
+  alerts read again after a write.
 
 ### Done when
 
