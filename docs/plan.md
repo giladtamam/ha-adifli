@@ -980,6 +980,104 @@ production, so only the owner merges.
   target, ours} | null`. README: the home
   location goes to Adifli when an alert is set, and only then.
 
+**As built (10 Dec 2026),** on the branch `v0.7`. Nothing
+was tried against a real server: ticket 311 is not deployed, so every
+route below was answered by the tests' fake.
+
+*The card is two modules* (first, before step 1). At 1,585 lines the card
+had no room for v0.7. So
+the second answer of v0.6.0: `adifli-list-card-texts.js` holds the words
+(`TEXTS`, English and Hebrew) and the look (`STYLE`); `adifli-list-card.js`
+imports it with the version in the link (`?v=0.7.0`), so a browser never
+pairs a new card with old words. Home Assistant serves both files; the
+test caps each at 1,600 lines; `tests/card/run.sh` serves the repository
+on a free local port, since `file://` blocks modules.
+
+What differs from the plan above:
+
+- **Errors.** The code is read from the body of every refused 4xx, not
+  only a 403 (the alert's 409 and 422 need it). A 404 carries none: it is
+  `NotFound`, as before.
+- **Prices of results.** A product's price is kept for 15 minutes per
+  branch, so the same results are not asked for twice; a product no search
+  found, or whose id does not end in `:each` or `:kg`, is not asked for;
+  at most 20 products a command. A read that fails says nothing: the
+  results stay without prices. By weight is told from the id's `:kg`.
+- **Typing.** The answer of `adifli/search` gained `full` (false for
+  suggestions): Enter on words whose results came from the suggestions
+  runs the full search, also when Enter came while they were on their
+  way. Without My Branch the suggestions are asked for all the catalog.
+  With one, a refusal that is not that 403 (a 400, say: a branch the
+  catalog no longer knows) is asked again without the branch, as the
+  search does. A 404, a 429 and a 5xx fail the typing; they do not fall
+  back to the paid search. Typing counts against the same
+  searches-a-minute limit.
+- **Pictures.** A picture the catalog has none for keeps the one a search
+  gave. A list with no catalog product asks nothing. A failed read waits for the next 15 minutes.
+- **Alerts.**
+  - The bell shows only after the server answered a catalog read since
+    the start (and neither feature is closed). A bell cannot be tried out
+    without setting an alert, so without this a server that lacks the
+    ticket would show bells until the first tap. This leans on ticket 311
+    opening both together.
+  - The view carries `alerts` (whether rows have bells) next to each
+    row's `alert`. A ticked row has no `alert`.
+  - A tap to remove an alert that was set on the phone is refused with
+    the words of `price_alert_exists` ("set in the Adifli app, change it
+    there"); the card does not send it.
+  - A 404 on the delete is a success: the alert was removed in the app in
+    that moment.
+  - The alerts are read again also after a refusal. The ids kept in the
+    habits store are pruned to the alerts that still exist, after a write.
+  - An answer lost after the server set the alert leaves an alert this
+    entry does not know as its own: it shows as the phone's, and is
+    removed in the app.
+  - When the alert was set and the read after it failed, the bell stays
+    empty until the next poll; a tap in between gets `price_alert_exists`.
+  - An item whose product has no name yet (no price read named it) is
+    refused: the alert would be called by its id.
+  - The target is shown inside the bell, as money only; for a product by
+    weight it is per kilo, and the card does not say so.
+  - `news.py` reads an alert's area with `get`: the area of an alert set
+    from here may not have every key a saved location has.
+
+What the server is assumed to do, not verified without a deployed ticket
+311:
+
+- A route it does not open to Home Assistant answers 403 with
+  `{"error": "home_assistant_forbidden"}`, and every other refusal names
+  its code in `error` the same way.
+- `POST /v1/lists/prices` takes `{branchId, radiusMeters, items: [{itemId,
+  exactProductId, quantity | estimatedWeightKg}]}`, with 2000 as the
+  smallest radius, a weight as the string `"1"`, and any short string as
+  `itemId`; it answers in the shape of a list's price read (`items[]` with
+  `itemId`, `myBranch.estimatedTotal`, `myBranch.promotion.description`,
+  `unpricedReason: "not_at_my_branch"`). 120 reads in 15 minutes an
+  account.
+- `GET /v1/catalog/suggestions?q=&branchId=` answers `{products}` in the
+  shape `resolve` gives (`id, nameHe, brand, size, imageUrl,
+  pricingUnit`), at most 10, and an unknown branch is a 400.
+- `GET …/catalog-products?pictures=1` answers `{products: [{exactProductId,
+  nameHe, conceptHe, imageUrl}]}`, and `conceptHe` is a word the aisle
+  table knows.
+- `POST /v1/customer/price-alerts` takes `area.source: "device"` with only
+  a latitude and a longitude from a Home Assistant session, sets its
+  default radius and its one-tap target when none is sent, and answers 201
+  with `alert.id` and a `targetPriceAgorot` that is a number. Its
+  refusals are 409 `price_alert_limit_reached`, 409 `price_alert_exists`
+  and 422 `price_alert_target_required`.
+- `DELETE /v1/customer/price-alerts/:alertId` answers 204 with no body,
+  and 404 for one that is gone.
+- The alert list (`GET /v1/customer/price-alerts`, open since v0.4) gives
+  one alert per product at most, and an alert set from here in the same
+  shape as one set on the phone (`area.latitude`, `longitude`,
+  `radiusMeters` among its keys).
+- `inAppOnly: true` stops the phone's push and nothing else: the alert is
+  still listed and still met.
+
+Not done: the review of the built work, the check on the Pi, the release,
+and a look on a phone (the bell takes about 40 px of a row's width at 360).
+
 ### Not in these steps
 
 - Compact rows and hiding sections: settings nobody asked for.

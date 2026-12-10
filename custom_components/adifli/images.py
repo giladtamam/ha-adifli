@@ -1,9 +1,10 @@
 """Pictures of the products on the selected lists, for the card.
 
-A list item carries no picture and neither does the price read; only the
-catalog search does. So the picture a search gave is kept when its product is
-added, and a product that came another way is searched for once by its
-barcode. See docs/plan.md, v0.5.
+A list item carries no picture and neither does the price read. A server
+with ticket 311 gives the pictures of a list's products in one read
+(docs/plan.md, v0.7). Without it only the catalog search has them: the
+picture a search gave is kept when its product is added, and a product that
+came another way is searched for once by its barcode (v0.5).
 """
 
 from __future__ import annotations
@@ -83,10 +84,23 @@ class Images:
         if not coordinator.last_update_success:
             return
         data = coordinator.data or {}
+        # The pictures the catalog read gave. One it has none for keeps the
+        # picture a search gave.
+        changed = False
+        on_lists = self._on_lists()
+        for product_id, product in coordinator.catalog().items():
+            url = picture(product)
+            # Only of a product on a list now: one the last catalog read
+            # still names would be taken and forgotten, round after round.
+            if url and product_id in on_lists and self.of(product_id) != url:
+                self._known[product_id] = {
+                    "url": url,
+                    "at": dt_util.utcnow().isoformat(),
+                }
+                changed = True
         selected = {chosen[CONF_LIST_ID] for chosen in self._entry.data[CONF_LISTS]}
         # A list that cannot be read keeps its pictures for when it can.
         if all(data.get(list_id) is not None for list_id in selected):
-            on_lists = self._on_lists()
             now = dt_util.utcnow()
             gone = [
                 product_id
@@ -96,13 +110,18 @@ class Images:
                 # take the new product's picture away.
                 and now - dt_util.parse_datetime(known["at"]) >= JUST_KEPT
             ]
-            if gone:
-                for product_id in gone:
-                    del self._known[product_id]
-                self._entry.async_create_task(
-                    self._hass, self._save(), "adifli pictures"
-                )
-        if (self._round is None or self._round.done()) and self._missing():
+            for product_id in gone:
+                del self._known[product_id]
+            changed = changed or bool(gone)
+        if changed:
+            self._entry.async_create_task(self._hass, self._save(), "adifli pictures")
+        # One barcode search at a time only while the server keeps the
+        # catalog read closed.
+        if (
+            not coordinator.allows("pictures")
+            and (self._round is None or self._round.done())
+            and self._missing()
+        ):
             self._round = self._entry.async_create_background_task(
                 self._hass, self._look(), "adifli pictures"
             )

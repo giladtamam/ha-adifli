@@ -387,6 +387,52 @@ const TESTS = {
     check(sentOf(hass, "adifli/search").length === 1, "Enter on the same words: no search");
   },
 
+  async "typing asks for suggestions, and Enter on them runs the full search once"() {
+    const hass = fakeHass();
+    hass.answers["adifli/search"] = (message) => ({
+      products: copy(message.typing ? PRODUCTS.slice(0, 1) : PRODUCTS),
+      full: !message.typing,
+    });
+    const card = await mount(hass);
+    $(card, "input").value = "קוטג";
+    $(card, "input").dispatchEvent(new Event("input"));
+    await wait(600);
+    const sent = () => sentOf(hass, "adifli/search");
+    check(sent().length === 1 && sent()[0].typing === true, "the typing says it is typing");
+    check($$(card, ".results button.result").length === 2, "one suggestion, and as typed");
+    $(card, "form").dispatchEvent(new Event("submit", { cancelable: true }));
+    await wait();
+    check(sent().length === 2 && !("typing" in sent()[1]), "Enter asks the full search");
+    check(sent()[1].text === "קוטג", "for the same words");
+    check($$(card, ".results button.result").length === 3, "and shows what it found");
+    $(card, "form").dispatchEvent(new Event("submit", { cancelable: true }));
+    await wait();
+    check(sent().length === 2, "Enter again: these are the full search's already");
+  },
+
+  async "Enter while the suggestions are on their way runs the full search when they arrive"() {
+    const hass = fakeHass();
+    const answers = [];
+    hass.answers["adifli/search"] = () => new Promise((resolve) => answers.push(resolve));
+    const card = await mount(hass);
+    $(card, "input").value = "קוטג";
+    $(card, "input").dispatchEvent(new Event("input"));
+    await wait(600);
+    $(card, "form").dispatchEvent(new Event("submit", { cancelable: true }));
+    await wait();
+    check(sentOf(hass, "adifli/search").length === 1, "not asked twice at once");
+    answers[0]({ products: copy(PRODUCTS.slice(0, 1)), full: false });
+    await wait();
+    const sent = sentOf(hass, "adifli/search");
+    check(sent.length === 2 && !("typing" in sent[1]), "the full search follows");
+    check($(card, ".results").classList.contains("loading"), "the suggestions wait, dimmed");
+    answers[1]({ products: copy(PRODUCTS), full: true });
+    await wait(1100);
+    check($$(card, ".results button.result").length === 3, "its products show");
+    check(sentOf(hass, "adifli/search").length === 2, "and nothing more is asked");
+    check(sentOf(hass, "adifli/priced").length === 1, "priced once, when they stayed");
+  },
+
   async "while newer words are searched the old products stay, and the typed row follows"() {
     const hass = fakeHass();
     const answers = [];
@@ -820,6 +866,85 @@ const TESTS = {
     check(sentOf(hass, "adifli/add").length === 2, "a second tap is sent");
   },
 
+  async "a product to buy has a bell only where the server takes alerts"() {
+    const without = await mount(fakeHass("en"));
+    check(!$(without, ".bell"), "no bell on a view that names no alerts");
+    const closed = await mount(fakeHass("en"), { ...copy(VIEW), alerts: false });
+    check(!$(closed, ".bell"), "no bell where alerts are closed");
+    const card = await mount(fakeHass("en"), { ...copy(VIEW), alerts: true });
+    check($$(card, ".bell").length === 2, "a bell on each product to buy");
+    check(!$(row(card, "c"), ".bell"), "none on free text");
+    $(card, ".fold .open").click();
+    check(!$(row(card, "d"), ".bell"), "none on a bought row");
+    const bell = $(row(card, "a"), ".bell");
+    check(bell.getAttribute("aria-pressed") === "false", "not set");
+    check(bell.getAttribute("aria-label") === `Price alert for ${VIEW.items[0].name}`, "label");
+    check($(bell, "ha-icon").getAttribute("icon") === "mdi:bell-outline", "outline");
+    check(!$(bell, ".target"), "no target before one is set");
+  },
+
+  async "a tap on the bell sets the alert once, and a tap on a set one removes it"() {
+    const hass = fakeHass("en");
+    const view = { ...copy(VIEW), alerts: true };
+    const card = await mount(hass, view);
+    $(row(card, "a"), ".bell").click();
+    check($(row(card, "a"), ".bell").classList.contains("busy"), "busy on its way");
+    $(row(card, "a"), ".bell").click();
+    await wait();
+    let sent = sentOf(hass, "adifli/alert");
+    check(sent.length === 1, "once");
+    check(sent[0].item_id === "a" && sent[0].on === true && sent[0].entity_id === ENTITY, "on");
+    check(!$(row(card, "a"), ".bell").classList.contains("busy"), "not busy after");
+    view.items[0].alert = { id: "x1", target: "5.40", ours: true };
+    hass.subscriptions[0].callback({ view: copy(view) });
+    const set = $(row(card, "a"), ".bell");
+    check(set.getAttribute("aria-pressed") === "true", "set");
+    check($(set, "ha-icon").getAttribute("icon") === "mdi:bell", "filled");
+    check($(set, ".target").textContent === "₪5.40", "shows the target");
+    check($(set, ".target").getAttribute("dir") === "ltr", "money left to right");
+    check(set.getAttribute("aria-label").includes("5.40"), "says the target");
+    check(set.getAttribute("aria-disabled") !== "true", "can be tapped");
+    set.click();
+    await wait();
+    sent = sentOf(hass, "adifli/alert");
+    check(sent.length === 2 && sent[1].item_id === "a" && sent[1].on === false, "off");
+  },
+
+  async "the bell of an alert set on the phone is set and does nothing"() {
+    const hass = fakeHass("he");
+    const view = { ...copy(VIEW), alerts: true };
+    view.items[1].alert = { id: "x2", target: "6.90", ours: false };
+    const card = await mount(hass, view);
+    const bell = $(row(card, "b"), ".bell");
+    check(bell.getAttribute("aria-pressed") === "true", "set");
+    check(bell.getAttribute("aria-disabled") === "true", "not to be tapped");
+    check($(bell, ".target").textContent === "₪6.90", "its target");
+    check(bell.getAttribute("aria-label").startsWith("התראת מחיר"), "in Hebrew");
+    bell.click();
+    await wait();
+    check(!sentOf(hass, "adifli/alert").length, "nothing is sent");
+  },
+
+  async "an alert Adifli refuses says why in Home Assistant's words and can be tapped again"() {
+    const hass = fakeHass("en");
+    hass.localize = (key) =>
+      key === "component.adifli.exceptions.alert_limit.message" ? "No room (localized)" : "";
+    hass.answers["adifli/alert"] = () => {
+      throw { code: "home_assistant_error", message: "raw", translation_key: "alert_limit" };
+    };
+    const card = await mount(hass, { ...copy(VIEW), alerts: true });
+    $(row(card, "a"), ".bell").focus();
+    $(row(card, "a"), ".bell").click();
+    await wait();
+    check(hass.toasts.length === 1 && hass.toasts[0] === "No room (localized)", hass.toasts.join());
+    const bell = $(row(card, "a"), ".bell");
+    check(bell.getAttribute("aria-pressed") === "false", "still not set");
+    check(card.shadowRoot.activeElement === bell, "the focus stays on the bell");
+    bell.click();
+    await wait();
+    check(sentOf(hass, "adifli/alert").length === 2, "a second tap is sent");
+  },
+
   async "the direction is the title's, before the first view and with the list gone"() {
     const hebrew = fakeHass("en");
     hebrew.states[ENTITY].attributes.friendly_name = "קניות";
@@ -1072,6 +1197,91 @@ const TESTS = {
     check(subs[4] === "", "a name of its own needs none");
   },
 
+  async "a second after the products arrive their prices are asked for once, and shown"() {
+    const hass = fakeHass("en");
+    const product = (id, by_weight = false) => ({
+      id, name: "נוזל ומרכך כביסה כבי", brand: null, size: null, image: null, by_weight, on_list: false,
+    });
+    hass.answers["adifli/search"] = () => ({
+      products: [product("gtin:1:each"), product("gtin:2:each"), product("gtin:3:kg", true), product("gtin:4:each")],
+    });
+    hass.answers["adifli/priced"] = () => ({
+      "gtin:1:each": { price: "24.90", promotion: "2 ב-40 ₪", sold: true },
+      "gtin:2:each": { price: null, promotion: null, sold: false },
+      "gtin:3:kg": { price: "7.90", promotion: null, sold: true },
+    });
+    const card = await mount(hass);
+    await search(card, "נוזל כביסה");
+    await wait(900);
+    check(!sentOf(hass, "adifli/priced").length, "not before a second");
+    check(!$(card, ".results .price"), "no prices yet");
+    $$(card, ".results button.result")[2].focus();
+    await wait(200);
+    const asked = sentOf(hass, "adifli/priced");
+    check(asked.length === 1 && asked[0].entity_id === ENTITY, "asked once");
+    check(asked[0].product_ids.join() === "gtin:1:each,gtin:2:each,gtin:3:kg,gtin:4:each", "for what is shown");
+    const rows = $$(card, ".results button.result");
+    check($(rows[0], ".price").textContent === "₪24.90", "the price at my branch");
+    check($(rows[0], ".chip").textContent === "2 ב-40 ₪", "its promotion");
+    check(!$(rows[1], ".price") && $(rows[1], ".nothere").textContent === "Not at אושר עד", "not sold there");
+    check($(rows[2], ".cost").textContent === "₪7.90 / kg", "a weight is priced by the kilo");
+    check(!$(rows[3], ".price") && !$(rows[3], ".nothere") && !$(rows[3], ".chip"), "nothing known, nothing said");
+    // v0.6.3's barcode still tells apart what reads the same.
+    check($(rows[0], ".sub").textContent === "1", "the barcode stays");
+    check(card.shadowRoot.activeElement === rows[2], "the keyboard stays on its product");
+    // The same words again: what is priced is not asked about twice.
+    $(card, "input").value = "נוזל כביסה כבי";
+    $(card, "input").dispatchEvent(new Event("input"));
+    await wait(1700);
+    check(sentOf(hass, "adifli/priced").length === 2, "only the product not priced yet");
+    check(sentOf(hass, "adifli/priced")[1].product_ids.join() === "gtin:4:each", "by its id");
+    // A closed search forgets them: the next one asks afresh.
+    $(card, "form .round").click();
+    await search(card, "נוזל כביסה");
+    check(!$(card, ".results .price"), "closed: the prices are gone");
+    await wait(1100);
+    check(sentOf(hass, "adifli/priced")[2].product_ids.length === 4, "and asked again");
+  },
+
+  async "words still being typed are not priced, and neither is a closed search"() {
+    const hass = fakeHass();
+    hass.answers["adifli/search"] = (message) => ({
+      products: [{ ...copy(PRODUCTS[0]), id: `gtin:${message.text.length}:each` }],
+    });
+    hass.answers["adifli/priced"] = () => ({});
+    const card = await mount(hass);
+    await search(card, "קוטג");
+    await wait(600);
+    await search(card, "קוטג' תנובה");
+    await wait(1100);
+    const asked = sentOf(hass, "adifli/priced");
+    check(asked.length === 1 && asked[0].product_ids.join() === "gtin:11:each", "only the last words");
+    await search(card, "קוטג' 5%");
+    $(card, "form .round").click();
+    await wait(1100);
+    check(sentOf(hass, "adifli/priced").length === 1, "closed before the second: not asked");
+    await search(card, "קוטג' 9%");
+    document.getElementById("stage").replaceChildren();
+    await wait(1100);
+    check(sentOf(hass, "adifli/priced").length === 1, "off the page: not asked");
+  },
+
+  async "a server with no prices leaves the products as they were, and says nothing"() {
+    for (const answer of [() => ({}), () => Promise.reject({ message: "no answer" })]) {
+      const hass = fakeHass();
+      hass.answers["adifli/search"] = () => ({ products: copy(PRODUCTS) });
+      hass.answers["adifli/priced"] = answer;
+      const card = await mount(hass);
+      await search(card, "קוטג");
+      const before = $(card, ".results").textContent;
+      await wait(1100);
+      check(sentOf(hass, "adifli/priced").length === 1, "asked");
+      check($(card, ".results").textContent === before, "the same products, the same words");
+      check(!$(card, ".results .price") && !$(card, ".results .nothere"), "no prices");
+      check(!hass.toasts.length, "nothing is said");
+    }
+  },
+
   async "a tapped regular that left gives the keyboard to the search field"() {
     const view = copy(VIEW);
     view.regulars = [{ id: "p7", name: "קוטג'" }, { id: null, name: "נרות" }];
@@ -1322,6 +1532,8 @@ async function shot(spec) {
   view.items[0].cheaper = { chain: "רמי לוי", difference: "1.20", price: "11.80" };
   view.items[1].cheaper = { chain: "ויקטורי", difference: null, price: "9.90" };
   view.items[2].remembered = { id: "p9", name: "נייר אפייה סנו 20 מטר" };
+  view.alerts = true;
+  view.items[0].alert = { id: "x1", target: "5.40", ours: true };
   view.branches = [
     { chain: "אושר עד", branch: "פתח תקווה — סגולה", total: "124.50", priced: 3, of: 3, mine: true },
     { chain: "רמי לוי", branch: "בני ברק", total: "121.30", priced: 3, of: 3, mine: false },

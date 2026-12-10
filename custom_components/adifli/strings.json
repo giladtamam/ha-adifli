@@ -100,6 +100,18 @@
     },
     "slow_down": {
       "message": "Too many searches. Try again in a minute."
+    },
+    "no_home": {
+      "message": "Set your home's location in Home Assistant first. A price alert watches the shops around it."
+    },
+    "alert_limit": {
+      "message": "Your Adifli plan has no room for another price alert."
+    },
+    "alert_exists": {
+      "message": "This product has a price alert set in the Adifli app. Change it there."
+    },
+    "alert_no_price": {
+      "message": "No shop around has a price for this product now, so there is nothing to alert under."
     }
   },
   "options": {

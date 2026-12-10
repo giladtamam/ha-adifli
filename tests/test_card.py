@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from datetime import timedelta
 from pathlib import Path
 from unittest.mock import patch
@@ -21,7 +22,13 @@ from pytest_homeassistant_custom_component.test_util.aiohttp import (
 
 from custom_components.adifli import images
 from custom_components.adifli.aisles import AISLES
-from custom_components.adifli.card import CARD_FILE, CARD_URL, VERSION, view
+from custom_components.adifli.card import (
+    CARD_FILE,
+    CARD_FILES,
+    CARD_URL,
+    VERSION,
+    view,
+)
 from custom_components.adifli.const import DOMAIN, SEARCHES_A_MINUTE
 from custom_components.adifli.coordinator import ListState
 
@@ -134,8 +141,20 @@ async def test_home_assistant_serves_the_card_named_by_its_version(
     assert manifest["version"] == VERSION
     # A browser fetches the file again only when the version in its link
     # changes: the two move together.
-    first_line = (await response.text()).splitlines()[0]
-    assert first_line == f"// adifli-list-card {VERSION}"
+    lines = (await response.text()).splitlines()
+    assert lines[0] == f"// adifli-list-card {VERSION}"
+    # The modules it imports are served next to it, and their links carry
+    # the same version: a new card never runs with an older module.
+    imported = re.findall(
+        r'^import .* from "\./([^"?]+)\?v=([^"]+)";$', "\n".join(lines), re.M
+    )
+    assert imported == [
+        (file.name, VERSION) for file in CARD_FILES if file != CARD_FILE
+    ]
+    for name, version in imported:
+        module = await (await hass_client()).get(f"/{DOMAIN}/{name}?v={version}")
+        assert module.status == 200
+        assert (await module.text()).startswith(f"// adifli-list-card {VERSION}")
 
 
 async def test_every_dashboard_loads_the_card_when_there_is_a_frontend(
@@ -180,6 +199,8 @@ async def test_the_view_has_the_rows_with_prices_and_the_totals(
         "cheaper": {"chain": "רמי לוי", "saving": "1.75"},
         "aisles": list(AISLES),
         "regulars": [],
+        # A server without ticket 311: no bells.
+        "alerts": False,
         # The same two items at both: the second row is the chip's branch,
         # 24.85 less 1.75.
         "branches": [
@@ -216,6 +237,7 @@ async def test_the_view_has_the_rows_with_prices_and_the_totals(
         "promotion": "2 ב-10 ₪",
         "cheaper": {"chain": "רמי לוי", "difference": "1.20", "price": "11.80"},
         "remembered": None,
+        "alert": None,
     }
     assert rows[TOMATOES]["amount"] == 1.5
     assert rows[TOMATOES]["by_weight"] is True
@@ -406,6 +428,7 @@ async def test_a_user_who_may_only_look_sees_the_list_and_changes_nothing(
         ("adifli/search", {"text": "קוטג"}),
         ("adifli/add", {"product_id": COTTAGE}),
         ("adifli/amount", {"item_id": MILK, "amount": 3}),
+        ("adifli/alert", {"item_id": MILK, "on": True}),
     ):
         answer = await ask(client, command, **data)
         assert answer["error"]["code"] == "unauthorized", command
@@ -1723,7 +1746,9 @@ async def test_a_regular_product_is_added_with_no_search_and_300_keys_are_kept(
     assert now[MILK_PRODUCT]["count"] == 2
 
 
-def test_the_card_is_one_file_of_a_readable_length() -> None:
-    # Above this, move work into Python or split it into modules
+def test_each_file_of_the_card_is_of_a_readable_length() -> None:
+    # Above this, move work into Python or into another module
     # (docs/plan.md, v0.6.0); do not raise the number.
-    assert len(CARD_FILE.read_text("utf-8").splitlines()) < 1600
+    assert len(CARD_FILES) == 2
+    for file in CARD_FILES:
+        assert len(file.read_text("utf-8").splitlines()) < 1600, file.name

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -93,11 +94,34 @@ def alerts_answer(alerts: list[dict]) -> dict:
     }
 
 
+CATALOG_URL = f"{LIST_URL}/catalog-products?pictures=1"
+# What a server without ticket 311 answers on the routes it opens.
+NOT_FOR_HOME_ASSISTANT = {"error": "home_assistant_forbidden"}
+
+
 @pytest.fixture
 def aioclient_mock(aioclient_mock: AiohttpClientMocker) -> AiohttpClientMocker:
     """The account's price alerts answer in every test: none, unless the
-    test sets `alerts` (a list of alerts, or a status for a failed read)."""
+    test sets `alerts` (a list of alerts, or a status for a failed read).
+
+    And the server is one without ticket 311, as production is today: the
+    catalog read of a list's products is refused, unless the test sets
+    `catalog` (a list of products, or a status for a failed read).
+    """
     aioclient_mock.alerts = []
+    aioclient_mock.catalog = None
+
+    async def catalog(method, url, data):
+        products = aioclient_mock.catalog
+        if products is None:
+            return AiohttpClientMockResponse(
+                method, url, status=403, json=NOT_FOR_HOME_ASSISTANT
+            )
+        if isinstance(products, int):
+            return AiohttpClientMockResponse(method, url, status=products)
+        return AiohttpClientMockResponse(method, url, json={"products": products})
+
+    catalog_url = re.compile(r"/catalog-products\?pictures=1$")
 
     async def answer(method, url, data):
         alerts = aioclient_mock.alerts
@@ -110,9 +134,11 @@ def aioclient_mock(aioclient_mock: AiohttpClientMocker) -> AiohttpClientMocker:
     def clear_requests() -> None:
         clear()
         aioclient_mock.get(ALERTS_URL, side_effect=answer)
+        aioclient_mock.get(catalog_url, side_effect=catalog)
 
     aioclient_mock.clear_requests = clear_requests
     aioclient_mock.get(ALERTS_URL, side_effect=answer)
+    aioclient_mock.get(catalog_url, side_effect=catalog)
     return aioclient_mock
 
 
