@@ -40,13 +40,34 @@ the total at your branch. Edit a dashboard → **Add card** → search for
   tick most often and is not on the list. A tap adds it.
 - **Remembered products:** once you picked a product for "חלב", the next
   item written "חלב" offers it as a chip: one tap.
+- **Prices in the search:** each product found shows its price at your
+  branch a second after the results settle, a promotion as a chip, and
+  "Not at" your branch for one it does not sell.
+- **Pictures:** every product on the list has its picture from Adifli's
+  catalog, read for the whole list at once.
+- **Aisles by product type:** shopping mode puts a product in its aisle by
+  what it is ("יוגורט"), and by its name only where the catalog does not say.
+- **Price alert:** the bell on a product's row sets an Adifli price alert
+  at Adifli's own target, a little under the lowest price around your home.
+  The bell fills and shows the target; a tap on it removes the alert. An
+  alert you set in the Adifli app shows as a filled bell too, and is
+  changed only there. When the price is met, the **Price alert** event
+  fires (see Notifications).
 - **Text direction:** the card's only other setting. On auto, a list with a
   Hebrew name reads right to left also in an English Home Assistant.
 
 The products you picked for your own words, and how often each item was
 ticked, are kept in a file on your Home Assistant disk and go nowhere else.
 
-The search shows no prices: Adifli prices a product once it is on the list.
+The last four (prices in the search, pictures at once, aisles by type and
+the bell) show when Adifli's server opens them to Home Assistant. Until
+then the search shows no prices, pictures come one by one, aisles go by the
+name, and there is no bell.
+
+When you set a price alert, the location of your home in Home Assistant
+goes to Adifli, as the centre of the area the alert watches. It is sent
+then, and only then. Without a home location no alert is set.
+
 The card is loaded with the integration; there is nothing to add under
 Resources. After an update of the integration, refresh the browser once.
 
@@ -109,7 +130,8 @@ and, when known, `chain` and `branch`.
 
 A promotion notifies for items that are on the list, unticked, when it
 starts; an item added later is not announced. Price alerts are set in the
-Adifli app. Both are checked every 15 minutes.
+Adifli app, or with the bell on a row of the card. Both are checked every 15
+minutes.
 
 ## Install
 
