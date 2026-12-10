@@ -522,7 +522,12 @@ class AdifliCoordinator(DataUpdateCoordinator[dict[str, ListState | None]]):
             # A failed read waits for the next interval.
             or (key != catalog.key and not catalog.missed)
         )
-        if not due or not key:
+        if not key:
+            # No catalog product is left: nothing of the last read stands.
+            catalog.key = key
+            catalog.products = {}
+            return
+        if not due:
             return
         catalog.attempted_at = now
         try:

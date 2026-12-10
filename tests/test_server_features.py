@@ -271,6 +271,29 @@ async def test_what_a_search_found_is_priced_at_my_branch_one_of_each(
     }
 
 
+async def test_an_id_the_price_route_cannot_take_is_never_sent(
+    hass: HomeAssistant, api, entry, hass_ws_client
+) -> None:
+    await setup(hass, entry)
+    odd = "manual:tahini"
+    client = await searched(
+        hass,
+        api,
+        hass_ws_client,
+        suggestion(COTTAGE, "קוטג'"),
+        suggestion(odd, "טחינה"),
+    )
+    api.post(PRICED_URL, json=priced_answer(a_price(0, "5.90")))
+
+    answer = await ask(client, "adifli/priced", product_ids=[odd, COTTAGE])
+
+    # One such id would fail the whole read with a 400.
+    assert [item["exactProductId"] for item in price_reads(api)[0]["items"]] == [
+        COTTAGE
+    ]
+    assert list(answer["result"]) == [COTTAGE]
+
+
 async def test_a_product_is_priced_once_in_15_minutes(
     hass: HomeAssistant, api, entry, hass_ws_client, freezer: FrozenDateTimeFactory
 ) -> None:
@@ -817,6 +840,50 @@ async def test_a_list_with_no_catalog_product_asks_the_catalog_nothing(
     assert catalog_reads(api) == 0
 
 
+async def test_a_list_emptied_of_products_stops_taking_their_pictures(
+    hass: HomeAssistant, api, entry, hass_storage, freezer: FrozenDateTimeFactory
+) -> None:
+    api.catalog = [of_catalog(MILK_PRODUCT, imageUrl=PICTURE)]
+    await setup(hass, entry)
+    pictures = entry.runtime_data.images
+    assert pictures.of(MILK_PRODUCT) == PICTURE
+
+    # The bought items are cleared: only the candles, in words, are left.
+    adifli_has(api, [items()[2]])
+    reads = catalog_reads(api)
+    with patch.object(pictures, "_save", wraps=pictures._save) as saved:
+        for _ in range(12):
+            await tick(hass, freezer)
+
+    # Forgotten once, and not taken again from the catalog as it was last
+    # read, round after round.
+    assert saved.call_count == 1
+    assert pictures.of(MILK_PRODUCT) is None
+    assert entry.runtime_data.catalog() == {}
+    assert catalog_reads(api) == reads
+
+
+async def test_a_product_removed_while_the_catalog_cannot_be_read_is_forgotten_once(
+    hass: HomeAssistant, api, entry, freezer: FrozenDateTimeFactory
+) -> None:
+    api.catalog = [
+        of_catalog(MILK_PRODUCT, imageUrl=PICTURE),
+        of_catalog(TOMATOES_PRODUCT, imageUrl=PICTURE),
+    ]
+    await setup(hass, entry)
+    pictures = entry.runtime_data.images
+
+    api.catalog = 503
+    adifli_has(api, [item for item in items() if item["id"] != MILK])
+    with patch.object(pictures, "_save", wraps=pictures._save) as saved:
+        for _ in range(8):
+            await tick(hass, freezer)
+
+    assert saved.call_count == 1
+    assert pictures.of(MILK_PRODUCT) is None
+    assert pictures.of(TOMATOES_PRODUCT) == PICTURE
+
+
 # ---- price alerts: a bell on a row ----
 
 HOME = (32.0853, 34.7818)
@@ -1058,6 +1125,78 @@ async def test_a_server_without_the_ticket_shows_no_bell_and_gets_no_place(
 
     assert answer["error"]["translation_key"] == "refused"
     assert not writes(api)
+
+
+async def test_a_bell_needs_a_catalog_read_answered_and_not_refused_since(
+    hass: HomeAssistant, api, entry, hass_ws_client
+) -> None:
+    hass.config.latitude, hass.config.longitude = HOME
+    # The catalog read fails another way: nothing says yet that this server
+    # takes alerts from Home Assistant.
+    api.catalog = 503
+    await setup(hass, entry)
+    coordinator = entry.runtime_data
+    assert coordinator.allows("pictures")
+    assert (await subscribed(await hass_ws_client(hass)))["alerts"] is False
+
+    # Answered once: bells.
+    api.catalog = [of_catalog(MILK_PRODUCT)]
+    coordinator._catalogs.clear()
+    await coordinator.async_refresh()
+    assert (await subscribed(await hass_ws_client(hass)))["alerts"] is True
+
+    # Refused later (the server was rolled back): no bells again.
+    api.catalog = None
+    coordinator._catalogs.clear()
+    await coordinator.async_refresh()
+    assert not coordinator.allows("pictures")
+    assert (await subscribed(await hass_ws_client(hass)))["alerts"] is False
+
+
+async def test_a_product_no_price_read_named_gets_no_alert(
+    hass: HomeAssistant, api, entry, hass_ws_client
+) -> None:
+    hass.config.latitude, hass.config.longitude = HOME
+    api.catalog = [of_catalog(MILK_PRODUCT)]
+    api.clear_requests()
+    api.get(LIST_URL, json=fixture("list"))
+    api.get(PRICES_URL, status=503)
+    await setup(hass, entry)
+    takes_alerts(api)
+
+    # Its id would be the alert's name on the phone.
+    answer = await bell(await hass_ws_client(hass))
+
+    assert answer["error"]["translation_key"] == "refused"
+    assert not writes(api)
+
+
+async def test_a_read_during_the_write_that_misses_the_new_alert_leaves_it_ours(
+    hass: HomeAssistant, api, entry, hass_ws_client, hass_storage
+) -> None:
+    await with_bells(hass, api, entry)
+    client = await hass_ws_client(hass)
+    coordinator = entry.runtime_data
+
+    async def create(method, url, data):
+        return AiohttpClientMockResponse(
+            method,
+            url,
+            status=201,
+            json={"alert": set_here(), "plan": "free", "used": 1, "limit": 5},
+        )
+
+    # The server's list is a moment behind: the read after the write does
+    # not name the new alert yet.
+    api.post(ALERTS_URL, side_effect=create)
+    assert (await bell(client))["success"]
+    assert hass_storage[f"adifli.{entry.entry_id}.habits"]["data"]["alerts"] == [BELL]
+
+    api.alerts = [set_here()]
+    coordinator.alerts_changed()
+    await coordinator.async_refresh()
+    shown = by_id(await subscribed(await hass_ws_client(hass)))
+    assert shown[MILK]["alert"]["ours"] is True
 
 
 async def test_only_a_product_still_to_buy_can_have_an_alert(

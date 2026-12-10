@@ -87,9 +87,12 @@ class Images:
         # The pictures the catalog read gave. One it has none for keeps the
         # picture a search gave.
         changed = False
+        on_lists = self._on_lists()
         for product_id, product in coordinator.catalog().items():
             url = picture(product)
-            if url and self.of(product_id) != url:
+            # Only of a product on a list now: one the last catalog read
+            # still names would be taken and forgotten, round after round.
+            if url and product_id in on_lists and self.of(product_id) != url:
                 self._known[product_id] = {
                     "url": url,
                     "at": dt_util.utcnow().isoformat(),
@@ -98,7 +101,6 @@ class Images:
         selected = {chosen[CONF_LIST_ID] for chosen in self._entry.data[CONF_LISTS]}
         # A list that cannot be read keeps its pictures for when it can.
         if all(data.get(list_id) is not None for list_id in selected):
-            on_lists = self._on_lists()
             now = dt_util.utcnow()
             gone = [
                 product_id

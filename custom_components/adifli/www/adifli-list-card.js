@@ -479,8 +479,9 @@ import { STYLE, TEXTS } from "./adifli-list-card-texts.js?v=0.7.0";
           this._searching = false;
           this._results = answer.products;
           this._partial = answer.full === false;
-          // Enter came while the suggestions were on their way.
-          if (this._partial && !this._quiet) {
+          // Enter came while the suggestions were on their way. Only an
+          // answer to the typing is asked again: never one to Enter itself.
+          if (this._partial && quiet && !this._quiet) {
             this._search(text);
             return;
           }
