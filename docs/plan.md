@@ -980,7 +980,7 @@ production, so only the owner merges.
   target, ours} | null`. README: the home
   location goes to Adifli when an alert is set, and only then.
 
-**As built (10 Dec 2026).** Seven commits on the branch `v0.7`. Nothing
+**As built (10 Dec 2026),** on the branch `v0.7`. Nothing
 was tried against a real server: ticket 311 is not deployed, so every
 route below was answered by the tests' fake.
 
