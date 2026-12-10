@@ -1129,8 +1129,13 @@ async def test_an_alert_set_from_here_is_read_poll_after_poll_and_fires_when_met
         "branchId": "rami-levy-bnei-brak",
         "at": "2026-12-08T06:00:00.000Z",
     }
-    api.alerts = [set_here(met=met, state="met")]
+    # An area with fewer keys than a saved location's fails no poll.
+    area = {"source": "device", "latitude": HOME[0], "longitude": HOME[1]}
+    api.alerts = [set_here(area=area)]
+    await tick(hass, freezer, minutes=15)
+    assert entry.runtime_data.last_update_success
 
+    api.alerts = [set_here(area=area, met=met, state="met")]
     await tick(hass, freezer, minutes=15)
 
     assert entry.runtime_data.last_update_success
