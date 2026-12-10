@@ -988,7 +988,7 @@ route below was answered by the tests' fake.
 had no room for v0.7. So
 the second answer of v0.6.0: `adifli-list-card-texts.js` holds the words
 (`TEXTS`, English and Hebrew) and the look (`STYLE`); `adifli-list-card.js`
-imports it with the version in the link (`?v=0.7.0`), so a browser never
+imports it with the version in the link (`?v=<version>`), so a browser never
 pairs a new card with old words. Home Assistant serves both files; the
 test caps each at 1,600 lines; `tests/card/run.sh` serves the repository
 on a free local port, since `file://` blocks modules.
@@ -1077,6 +1077,13 @@ What the server is assumed to do, not verified without a deployed ticket
 
 Not done: the review of the built work, the check on the Pi, the release,
 and a look on a phone (the bell takes about 40 px of a row's width at 360).
+
+**v0.7.1 (10 Dec 2026).** The bell squeezed the name: at 340 px a name
+had 60 px and ran to four lines. The bell is now in the side column, in
+a row with the price and before it, and keeps its place on a product
+with no price. The name has about 100 px there; a row that already fitted is
+about 14 px taller. The bell is 32 px and stands 6 px above the amount
+buttons.
 
 ### Not in these steps
 

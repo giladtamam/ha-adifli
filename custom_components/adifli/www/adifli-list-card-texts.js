@@ -1,4 +1,4 @@
-// adifli-list-card 0.7.0: its words and its look.
+// adifli-list-card 0.7.1: its words and its look.
 // Loaded by adifli-list-card.js, with the same version in the link.
 export const TEXTS = {
   en: {
@@ -169,8 +169,12 @@ export const STYLE = `
   .amount .round ha-icon { --mdc-icon-size: 18px; }
   .amount .n { min-width: 22px; text-align: center; font-size: 0.9rem;
     white-space: nowrap; }
-  .bell { flex-direction: column; width: auto; min-width: 36px; height: auto;
-    min-height: 36px; border-radius: 18px; }
+  .side .top { display: flex; align-items: center; gap: 6px;
+    align-self: stretch; justify-content: flex-end; }
+  .side .top .bell { margin-inline-end: auto; margin-block-end: 4px; }
+  .bell { flex-direction: column; width: auto; min-width: 32px; height: auto;
+    min-height: 32px; border-radius: 16px; }
+  .bell ha-icon { --mdc-icon-size: 18px; }
   .bell.on { color: var(--primary-color); }
   .bell.busy { opacity: 0.5; }
   .bell[aria-disabled="true"] { cursor: default; }

@@ -873,6 +873,17 @@ const TESTS = {
     check(!$(closed, ".bell"), "no bell where alerts are closed");
     const card = await mount(fakeHass("en"), { ...copy(VIEW), alerts: true });
     check($$(card, ".bell").length === 2, "a bell on each product to buy");
+    const top = $(row(card, "a"), ".side .top");
+    check(top && top.firstElementChild.classList.contains("bell"), "by the price, before it");
+    check(!$(row(card, "c"), ".top"), "free text has neither bell nor price");
+    check(!$(row(closed, "a"), ".top .bell") && $(row(closed, "a"), ".top .price"),
+      "the price alone where alerts are closed");
+    const unpriced = copy(VIEW);
+    unpriced.alerts = true;
+    unpriced.items[0].total = null;
+    const lone = $(row(await mount(fakeHass("en"), unpriced), "a"), ".side .top");
+    check(lone && lone.children.length === 1 && lone.firstElementChild.classList.contains("bell"),
+      "the bell alone on a product with no price");
     check(!$(row(card, "c"), ".bell"), "none on free text");
     $(card, ".fold .open").click();
     check(!$(row(card, "d"), ".bell"), "none on a bought row");
