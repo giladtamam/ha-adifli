@@ -31,6 +31,8 @@ export const TEXTS = {
     all_done: "Everything is bought",
     failed: "That did not work. Try again",
     not_at: "Not at {branch}",
+    bell: "Price alert for {name}",
+    bell_on: "Price alert at {target} for {name}",
     aisle_produce: "Fruit and vegetables",
     aisle_bakery: "Bread and bakery",
     aisle_dairy: "Dairy and eggs",
@@ -73,6 +75,8 @@ export const TEXTS = {
     all_done: "הכול נקנה",
     failed: "זה לא הצליח. נסו שוב",
     not_at: "לא ב{branch}",
+    bell: "התראת מחיר עבור {name}",
+    bell_on: "התראת מחיר ב-{target} עבור {name}",
     aisle_produce: "ירקות ופירות",
     aisle_bakery: "לחמים ומאפים",
     aisle_dairy: "מוצרי חלב וביצים",
@@ -165,6 +169,12 @@ export const STYLE = `
   .amount .round ha-icon { --mdc-icon-size: 18px; }
   .amount .n { min-width: 22px; text-align: center; font-size: 0.9rem;
     white-space: nowrap; }
+  .bell { flex-direction: column; width: auto; min-width: 36px; height: auto;
+    min-height: 36px; border-radius: 18px; }
+  .bell.on { color: var(--primary-color); }
+  .bell.busy { opacity: 0.5; }
+  .bell[aria-disabled="true"] { cursor: default; }
+  .bell .target { font-size: 0.7rem; line-height: 1; }
   .fold { display: flex; align-items: center; gap: 8px; margin-top: 8px;
     padding-top: 8px; border-top: 1px solid var(--divider-color); }
   .fold .open { flex: 1; display: flex; align-items: center; gap: 4px;

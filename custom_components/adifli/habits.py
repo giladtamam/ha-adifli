@@ -3,7 +3,8 @@
 The product last picked for an item's words ("חלב" was matched to this
 milk), so the next item of the same words offers it with one tap. And what
 is ticked again and again, so the card offers the regulars that are not on
-the list. See docs/plan.md, v0.6.
+the list. And which price alerts were set from here: only those are removed
+from here. See docs/plan.md, v0.6 and v0.7.
 """
 
 from __future__ import annotations
@@ -61,11 +62,29 @@ class Habits:
         # Per list, whether each item was ticked at the last good poll. A
         # list is not in it before its first one: that poll is a baseline.
         self._before: dict[str, dict[str, bool]] = {}
+        # The ids of the price alerts this entry set.
+        self._alerts: list[str] = []
 
     async def async_load(self) -> None:
         stored = (await self._store.async_load()) or {}
         self._picks = stored.get("picks", {})
         self._bought = stored.get("bought", {})
+        self._alerts = stored.get("alerts", [])
+
+    def ours(self, alert_id: str) -> bool:
+        """Whether a price alert was set from this Home Assistant."""
+        return alert_id in self._alerts
+
+    async def alert_set(self, alert_id: str) -> None:
+        self._alerts = [*self._alerts, alert_id]
+        await self._save()
+
+    async def alerts_are(self, alert_ids: set[str]) -> None:
+        """The account's alerts as just read: one that is gone is forgotten."""
+        kept = [alert_id for alert_id in self._alerts if alert_id in alert_ids]
+        if kept != self._alerts:
+            self._alerts = kept
+            await self._save()
 
     def after_poll(self) -> None:
         """Count what was unticked at the last good poll and is ticked now."""
@@ -204,5 +223,9 @@ class Habits:
 
     async def _save(self) -> None:
         await self._store.async_save(
-            {"picks": dict(self._picks), "bought": dict(self._bought)}
+            {
+                "picks": dict(self._picks),
+                "bought": dict(self._bought),
+                "alerts": list(self._alerts),
+            }
         )

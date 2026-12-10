@@ -200,7 +200,12 @@ class News:
             now = {
                 "at": met["at"] if met else None,
                 "target": alert["targetPriceAgorot"],
-                "area": [area["latitude"], area["longitude"], area["radiusMeters"]],
+                # By `get`: an area of another kind may lack one of them.
+                "area": [
+                    area.get("latitude"),
+                    area.get("longitude"),
+                    area.get("radiusMeters"),
+                ],
             }
             seen[alert["id"]] = now
             before = (self._alerts or {}).get(alert["id"])

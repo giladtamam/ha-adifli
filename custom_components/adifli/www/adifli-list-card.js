@@ -87,6 +87,7 @@ import { STYLE, TEXTS } from "./adifli-list-card-texts.js?v=0.7.0";
       this._retry = null;
       this._pending = new Map(); // item id -> { amount, timer, sending }
       this._ticking = new Set();
+      this._belling = new Set(); // item ids whose price alert is on its way
       this._results = null;
       this._searching = false;
       this._searched = "";
@@ -1011,6 +1012,44 @@ import { STYLE, TEXTS } from "./adifli-list-card-texts.js?v=0.7.0";
         });
     }
 
+    // Sets a price alert on the item's product, or removes the one set here.
+    _bell(item) {
+      // One set in the Adifli app is the app's to change.
+      if (this._belling.has(item.id) || (item.alert && !item.alert.ours)) return;
+      this._belling.add(item.id);
+      this._drawRows();
+      this._send("adifli/alert", { item_id: item.id, on: !item.alert })
+        .catch((error) => {
+          if (this.isConnected) this._say(error);
+        })
+        .then(() => {
+          this._belling.delete(item.id);
+          this._drawRows();
+        });
+    }
+
+    _bellButton(item) {
+      const set = item.alert;
+      const still = this._belling.has(item.id) || (set && !set.ours);
+      return el(
+        "button",
+        {
+          type: "button",
+          class: `round bell${set ? " on" : ""}${this._belling.has(item.id) ? " busy" : ""}`,
+          "aria-pressed": String(Boolean(set)),
+          "aria-label": set
+            ? this._t("bell_on", { target: `⁦₪${set.target}⁩`, name: item.name })
+            : this._t("bell", { name: item.name }),
+          "data-key": `bell:${item.id}`,
+          // Not `disabled`: the keyboard's focus stays on it.
+          "aria-disabled": still ? "true" : undefined,
+          onclick: () => this._bell(item),
+        },
+        icon(set ? "mdi:bell" : "mdi:bell-outline"),
+        set ? money(set.target, "target") : null,
+      );
+    }
+
     _picture(url) {
       if (typeof url !== "string" || !url.startsWith("https://")) {
         return el("div", { class: "pic none" }, icon("mdi:basket-outline"));
@@ -1302,6 +1341,8 @@ import { STYLE, TEXTS } from "./adifli-list-card-texts.js?v=0.7.0";
         what,
       );
       if (item.done) return row;
+      // Only where the server takes alerts from here, and only a product.
+      if (this._view.alerts && item.product) row.append(this._bellButton(item));
       const removes = nextAmount(shown, item.by_weight, -1) === null;
       const side = el(
         "div",

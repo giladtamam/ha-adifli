@@ -72,9 +72,17 @@ def matched_item(product: dict[str, Any], old: dict[str, Any]) -> dict[str, Any]
     }
 
 
+# Refusals of a price alert that have their own words.
+_REFUSALS = {
+    "price_alert_limit_reached": "alert_limit",
+    "price_alert_exists": "alert_exists",
+    "price_alert_target_required": "alert_no_price",
+}
+
+
 def failure(error: AdifliError) -> HomeAssistantError:
     """The error to show for a write or a search Adifli did not do."""
-    key = (
+    key = _REFUSALS.get(error.code or "") or (
         "item_gone"
         if isinstance(error, NotFound)
         else "cannot_connect"
@@ -214,6 +222,27 @@ class AdifliCoordinator(DataUpdateCoordinator[dict[str, ListState | None]]):
             for product_id, product in (catalog.products if catalog else {}).items()
             if product["conceptHe"]
         }
+
+    def bells(self) -> dict[str, dict[str, Any]] | None:
+        """The price alerts by product, for the bells on the card's rows.
+
+        None while a bell would not work: the server is only known to open
+        the alerts to Home Assistant once it answered a catalog read, which
+        the same ticket opens (a tap cannot be tried out without setting an
+        alert), and not after it refused one.
+        """
+        if (
+            self.alerts is None
+            or not self.catalog_read
+            or not self.allows("pictures")
+            or not self.allows("alerts")
+        ):
+            return None
+        return {alert["exactProductId"]: alert for alert in self.alerts}
+
+    def alerts_changed(self) -> None:
+        """The next poll reads the alerts again, not on their clock."""
+        self._alerts_attempted_at = None
 
     async def write(self, change: Callable[[], Awaitable[Any]]) -> Any:
         """Write to Adifli, say why when it fails, and read the lists again."""

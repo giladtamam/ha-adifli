@@ -220,6 +220,35 @@ class AdifliClient:
             json={"branchId": branch_id, "radiusMeters": radius_meters, "items": items},
         )
 
+    async def create_price_alert(
+        self, product_id: str, name: str, latitude: float, longitude: float
+    ) -> dict[str, Any]:
+        """Watch a product's price around a place; returns the alert.
+
+        No target is sent, so Adifli sets its one-tap default: a little
+        under the lowest price around. `inAppOnly`: the phone does not also
+        push what the Home Assistant event tells. Ticket 311.
+        """
+        return (
+            await self._request(
+                "POST",
+                "/v1/customer/price-alerts",
+                json={
+                    "exactProductId": product_id,
+                    "productName": name,
+                    "area": {
+                        "source": "device",
+                        "latitude": latitude,
+                        "longitude": longitude,
+                    },
+                    "inAppOnly": True,
+                },
+            )
+        )["alert"]
+
+    async def delete_price_alert(self, alert_id: str) -> None:
+        await self._request("DELETE", f"/v1/customer/price-alerts/{alert_id}")
+
     async def suggestions(
         self, text: str, branch_id: str | None
     ) -> list[dict[str, Any]]:

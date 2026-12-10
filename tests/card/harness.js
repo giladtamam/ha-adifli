@@ -866,6 +866,85 @@ const TESTS = {
     check(sentOf(hass, "adifli/add").length === 2, "a second tap is sent");
   },
 
+  async "a product to buy has a bell only where the server takes alerts"() {
+    const without = await mount(fakeHass("en"));
+    check(!$(without, ".bell"), "no bell on a view that names no alerts");
+    const closed = await mount(fakeHass("en"), { ...copy(VIEW), alerts: false });
+    check(!$(closed, ".bell"), "no bell where alerts are closed");
+    const card = await mount(fakeHass("en"), { ...copy(VIEW), alerts: true });
+    check($$(card, ".bell").length === 2, "a bell on each product to buy");
+    check(!$(row(card, "c"), ".bell"), "none on free text");
+    $(card, ".fold .open").click();
+    check(!$(row(card, "d"), ".bell"), "none on a bought row");
+    const bell = $(row(card, "a"), ".bell");
+    check(bell.getAttribute("aria-pressed") === "false", "not set");
+    check(bell.getAttribute("aria-label") === `Price alert for ${VIEW.items[0].name}`, "label");
+    check($(bell, "ha-icon").getAttribute("icon") === "mdi:bell-outline", "outline");
+    check(!$(bell, ".target"), "no target before one is set");
+  },
+
+  async "a tap on the bell sets the alert once, and a tap on a set one removes it"() {
+    const hass = fakeHass("en");
+    const view = { ...copy(VIEW), alerts: true };
+    const card = await mount(hass, view);
+    $(row(card, "a"), ".bell").click();
+    check($(row(card, "a"), ".bell").classList.contains("busy"), "busy on its way");
+    $(row(card, "a"), ".bell").click();
+    await wait();
+    let sent = sentOf(hass, "adifli/alert");
+    check(sent.length === 1, "once");
+    check(sent[0].item_id === "a" && sent[0].on === true && sent[0].entity_id === ENTITY, "on");
+    check(!$(row(card, "a"), ".bell").classList.contains("busy"), "not busy after");
+    view.items[0].alert = { id: "x1", target: "5.40", ours: true };
+    hass.subscriptions[0].callback({ view: copy(view) });
+    const set = $(row(card, "a"), ".bell");
+    check(set.getAttribute("aria-pressed") === "true", "set");
+    check($(set, "ha-icon").getAttribute("icon") === "mdi:bell", "filled");
+    check($(set, ".target").textContent === "₪5.40", "shows the target");
+    check($(set, ".target").getAttribute("dir") === "ltr", "money left to right");
+    check(set.getAttribute("aria-label").includes("5.40"), "says the target");
+    check(set.getAttribute("aria-disabled") !== "true", "can be tapped");
+    set.click();
+    await wait();
+    sent = sentOf(hass, "adifli/alert");
+    check(sent.length === 2 && sent[1].item_id === "a" && sent[1].on === false, "off");
+  },
+
+  async "the bell of an alert set on the phone is set and does nothing"() {
+    const hass = fakeHass("he");
+    const view = { ...copy(VIEW), alerts: true };
+    view.items[1].alert = { id: "x2", target: "6.90", ours: false };
+    const card = await mount(hass, view);
+    const bell = $(row(card, "b"), ".bell");
+    check(bell.getAttribute("aria-pressed") === "true", "set");
+    check(bell.getAttribute("aria-disabled") === "true", "not to be tapped");
+    check($(bell, ".target").textContent === "₪6.90", "its target");
+    check(bell.getAttribute("aria-label").startsWith("התראת מחיר"), "in Hebrew");
+    bell.click();
+    await wait();
+    check(!sentOf(hass, "adifli/alert").length, "nothing is sent");
+  },
+
+  async "an alert Adifli refuses says why in Home Assistant's words and can be tapped again"() {
+    const hass = fakeHass("en");
+    hass.localize = (key) =>
+      key === "component.adifli.exceptions.alert_limit.message" ? "No room (localized)" : "";
+    hass.answers["adifli/alert"] = () => {
+      throw { code: "home_assistant_error", message: "raw", translation_key: "alert_limit" };
+    };
+    const card = await mount(hass, { ...copy(VIEW), alerts: true });
+    $(row(card, "a"), ".bell").focus();
+    $(row(card, "a"), ".bell").click();
+    await wait();
+    check(hass.toasts.length === 1 && hass.toasts[0] === "No room (localized)", hass.toasts.join());
+    const bell = $(row(card, "a"), ".bell");
+    check(bell.getAttribute("aria-pressed") === "false", "still not set");
+    check(card.shadowRoot.activeElement === bell, "the focus stays on the bell");
+    bell.click();
+    await wait();
+    check(sentOf(hass, "adifli/alert").length === 2, "a second tap is sent");
+  },
+
   async "the direction is the title's, before the first view and with the list gone"() {
     const hebrew = fakeHass("en");
     hebrew.states[ENTITY].attributes.friendly_name = "קניות";
@@ -1453,6 +1532,8 @@ async function shot(spec) {
   view.items[0].cheaper = { chain: "רמי לוי", difference: "1.20", price: "11.80" };
   view.items[1].cheaper = { chain: "ויקטורי", difference: null, price: "9.90" };
   view.items[2].remembered = { id: "p9", name: "נייר אפייה סנו 20 מטר" };
+  view.alerts = true;
+  view.items[0].alert = { id: "x1", target: "5.40", ours: true };
   view.branches = [
     { chain: "אושר עד", branch: "פתח תקווה — סגולה", total: "124.50", priced: 3, of: 3, mine: true },
     { chain: "רמי לוי", branch: "בני ברק", total: "121.30", priced: 3, of: 3, mine: false },

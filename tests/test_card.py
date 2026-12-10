@@ -199,6 +199,8 @@ async def test_the_view_has_the_rows_with_prices_and_the_totals(
         "cheaper": {"chain": "רמי לוי", "saving": "1.75"},
         "aisles": list(AISLES),
         "regulars": [],
+        # A server without ticket 311: no bells.
+        "alerts": False,
         # The same two items at both: the second row is the chip's branch,
         # 24.85 less 1.75.
         "branches": [
@@ -235,6 +237,7 @@ async def test_the_view_has_the_rows_with_prices_and_the_totals(
         "promotion": "2 ב-10 ₪",
         "cheaper": {"chain": "רמי לוי", "difference": "1.20", "price": "11.80"},
         "remembered": None,
+        "alert": None,
     }
     assert rows[TOMATOES]["amount"] == 1.5
     assert rows[TOMATOES]["by_weight"] is True
@@ -425,6 +428,7 @@ async def test_a_user_who_may_only_look_sees_the_list_and_changes_nothing(
         ("adifli/search", {"text": "קוטג"}),
         ("adifli/add", {"product_id": COTTAGE}),
         ("adifli/amount", {"item_id": MILK, "amount": 3}),
+        ("adifli/alert", {"item_id": MILK, "on": True}),
     ):
         answer = await ask(client, command, **data)
         assert answer["error"]["code"] == "unauthorized", command

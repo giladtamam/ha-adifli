@@ -11,6 +11,9 @@ from freezegun.api import FrozenDateTimeFactory
 from homeassistant.config_entries import SOURCE_REAUTH
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from pytest_homeassistant_custom_component.test_util.aiohttp import (
+    AiohttpClientMockResponse,
+)
 
 from custom_components.adifli import images
 from custom_components.adifli.api import (
@@ -22,8 +25,17 @@ from custom_components.adifli.api import (
 )
 from custom_components.adifli.const import API_URL
 
-from .conftest import CATALOG_URL, LIST_ID, LIST_URL, PRICES_URL, TOKEN, fixture
+from .conftest import (
+    ALERTS_URL,
+    CATALOG_URL,
+    LIST_ID,
+    LIST_URL,
+    PRICES_URL,
+    TOKEN,
+    fixture,
+)
 from .test_card import (
+    CANDLES,
     COFFEE,
     COFFEE_PRODUCT,
     COTTAGE,
@@ -45,7 +57,9 @@ from .test_card import (
     subscribed,
     suggestion,
     tick,
+    writes,
 )
+from .test_events import alert as phone_alert
 
 PRICED_URL = f"{API_URL}/v1/lists/prices"
 SUGGESTIONS_URL = f"{API_URL}/v1/catalog/suggestions"
@@ -801,3 +815,325 @@ async def test_a_list_with_no_catalog_product_asks_the_catalog_nothing(
     await setup(hass, entry)
 
     assert catalog_reads(api) == 0
+
+
+# ---- price alerts: a bell on a row ----
+
+HOME = (32.0853, 34.7818)
+BELL = "d4000000-0000-4000-8000-000000000077"
+
+
+def set_here(product_id: str = MILK_PRODUCT, **fields) -> dict:
+    """An alert as the server keeps one set from Home Assistant: around a
+    place that is no saved location, at the server's one-tap target."""
+    return {
+        **phone_alert(None),
+        "id": BELL,
+        "exactProductId": product_id,
+        "productName": "חלב 3% 1 ליטר",
+        "targetPriceAgorot": 540,
+        "area": {
+            "source": "device",
+            "latitude": HOME[0],
+            "longitude": HOME[1],
+            "radiusMeters": 5000,
+            "branchCount": 6,
+        },
+        "inAppOnly": True,
+        **fields,
+    }
+
+
+def takes_alerts(api, *, during=None) -> None:
+    """The server sets the alert it is asked for, and lists it from then."""
+
+    async def create(method, url, data):
+        if during:
+            await during()
+        api.alerts = [*api.alerts, set_here(data["exactProductId"])]
+        return AiohttpClientMockResponse(
+            method,
+            url,
+            status=201,
+            json={"alert": api.alerts[-1], "plan": "free", "used": 1, "limit": 5},
+        )
+
+    api.post(ALERTS_URL, side_effect=create)
+
+
+def alert_reads(api) -> int:
+    return sum(
+        1 for call in api.mock_calls if call[0] == "GET" and str(call[1]) == ALERTS_URL
+    )
+
+
+async def with_bells(hass: HomeAssistant, api, entry) -> None:
+    """Set up against a server with ticket 311, in a home that has a place."""
+    hass.config.latitude, hass.config.longitude = HOME
+    if api.catalog is None:
+        api.catalog = [of_catalog(MILK_PRODUCT)]
+    await setup(hass, entry)
+
+
+async def bell(client, item_id: str = MILK, on: bool = True) -> dict:
+    return await ask(client, "adifli/alert", item_id=item_id, on=on)
+
+
+async def bell_and_view(client, on: bool = True) -> tuple[dict, dict]:
+    """The answer to a tap on the milk's bell, and the view a subscribed
+    card got with it: the view is read again before the answer goes out."""
+    shown = await bell(client, MILK, on)
+    answer = await client.receive_json()
+    return answer, shown["event"]["view"]
+
+
+async def test_a_bell_sets_an_alert_around_the_home_with_no_target_and_shows_at_once(
+    hass: HomeAssistant, api, entry, hass_ws_client, hass_storage
+) -> None:
+    await with_bells(hass, api, entry)
+    client = await hass_ws_client(hass)
+    shown = await subscribed(client)
+    assert shown["alerts"] is True
+    assert all(item["alert"] is None for item in shown["items"])
+    takes_alerts(api)
+    reads = alert_reads(api)
+
+    answer, shown = await bell_and_view(client)
+
+    assert answer["success"]
+    assert writes(api) == [
+        (
+            "POST",
+            ALERTS_URL,
+            {
+                "exactProductId": MILK_PRODUCT,
+                "productName": "חלב 3% 1 ליטר",
+                "area": {"source": "device", "latitude": HOME[0], "longitude": HOME[1]},
+                "inAppOnly": True,
+            },
+        )
+    ]
+    # Read again at once, not 15 minutes later.
+    assert alert_reads(api) == reads + 1
+    assert by_id(shown)[MILK]["alert"] == {"id": BELL, "target": "5.40", "ours": True}
+    assert by_id(shown)[TOMATOES]["alert"] is None
+    stored = hass_storage[f"adifli.{entry.entry_id}.habits"]["data"]
+    assert stored["alerts"] == [BELL]
+
+    # Set already: a second tap asks Adifli for nothing.
+    assert (await bell(client))["success"]
+    assert len(writes(api)) == 1
+
+
+@pytest.mark.parametrize("gone", [204, 404])
+async def test_a_bell_tapped_again_removes_the_alert_set_from_here(
+    hass: HomeAssistant, api, entry, hass_ws_client, hass_storage, gone
+) -> None:
+    await with_bells(hass, api, entry)
+    client = await hass_ws_client(hass)
+    await subscribed(client)
+    takes_alerts(api)
+    await bell_and_view(client)
+
+    async def remove(method, url, data):
+        api.alerts = []
+        body = {"json": {"error": "price_alert_not_found"}} if gone == 404 else {}
+        return AiohttpClientMockResponse(method, url, status=gone, **body)
+
+    api.delete(f"{ALERTS_URL}/{BELL}", side_effect=remove)
+    reads = alert_reads(api)
+
+    answer, shown = await bell_and_view(client, on=False)
+
+    assert answer["success"]
+    assert writes(api)[-1][:2] == ("DELETE", f"{ALERTS_URL}/{BELL}")
+    assert alert_reads(api) == reads + 1
+    assert by_id(shown)[MILK]["alert"] is None
+    # Forgotten with the alert.
+    assert hass_storage[f"adifli.{entry.entry_id}.habits"]["data"]["alerts"] == []
+
+    # Not set: a tap to remove asks Adifli for nothing.
+    assert (await bell(client, on=False))["success"]
+    assert len(writes(api)) == 2
+
+
+async def test_an_alert_set_on_the_phone_shows_and_is_not_removed_from_here(
+    hass: HomeAssistant, api, entry, hass_ws_client
+) -> None:
+    api.alerts = [phone_alert(None)]
+    await with_bells(hass, api, entry)
+    client = await hass_ws_client(hass)
+
+    shown = by_id(await subscribed(client))
+    assert shown[COFFEE]["alert"] == {
+        "id": phone_alert()["id"],
+        "target": "15.00",
+        "ours": False,
+    }
+
+    answer = await bell(client, COFFEE, on=False)
+
+    assert answer["error"]["translation_key"] == "alert_exists"
+    assert not writes(api)
+
+
+@pytest.mark.parametrize(
+    ("status", "code", "key"),
+    [
+        (409, "price_alert_limit_reached", "alert_limit"),
+        (409, "price_alert_exists", "alert_exists"),
+        (422, "price_alert_target_required", "alert_no_price"),
+        (400, "invalid_request", "refused"),
+        (403, "customer_role_required", "refused"),
+        (503, "catalog_unavailable", "cannot_connect"),
+    ],
+)
+async def test_an_alert_adifli_refuses_says_why_and_the_bell_stays(
+    hass: HomeAssistant, api, entry, hass_ws_client, status, code, key
+) -> None:
+    await with_bells(hass, api, entry)
+    client = await hass_ws_client(hass)
+    await subscribed(client)
+    api.post(ALERTS_URL, status=status, json={"error": code})
+    reads = alert_reads(api)
+
+    answer = await bell(client)
+
+    assert answer["error"]["translation_key"] == key
+    assert answer["error"]["translation_domain"] == "adifli"
+    # Read again all the same: an alert set in the app meanwhile shows.
+    assert alert_reads(api) == reads + 1
+    assert entry.runtime_data.allows("alerts")
+    assert (await subscribed(await hass_ws_client(hass)))["alerts"] is True
+
+
+async def test_a_home_with_no_place_sets_no_alert_and_sends_nothing(
+    hass: HomeAssistant, api, entry, hass_ws_client
+) -> None:
+    await with_bells(hass, api, entry)
+    hass.config.latitude = hass.config.longitude = 0
+    client = await hass_ws_client(hass)
+    takes_alerts(api)
+
+    answer = await bell(client)
+
+    assert answer["error"]["translation_key"] == "no_home"
+    assert not writes(api)
+
+
+async def test_a_server_that_takes_no_alerts_from_home_assistant_loses_its_bells(
+    hass: HomeAssistant, api, entry, hass_ws_client
+) -> None:
+    await with_bells(hass, api, entry)
+    client = await hass_ws_client(hass)
+    await subscribed(client)
+    api.post(ALERTS_URL, status=403, json=NOT_FOR_HA)
+
+    answer, shown = await bell_and_view(client)
+
+    assert answer["error"]["translation_key"] == "refused"
+    assert shown["alerts"] is False
+    # Not asked again that day.
+    assert (await bell(client))["error"]["translation_key"] == "refused"
+    assert len(writes(api)) == 1
+    # After a reload it is.
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert (await subscribed(await hass_ws_client(hass)))["alerts"] is True
+
+
+async def test_a_server_without_the_ticket_shows_no_bell_and_gets_no_place(
+    hass: HomeAssistant, api, entry, hass_ws_client
+) -> None:
+    hass.config.latitude, hass.config.longitude = HOME
+    api.alerts = [phone_alert(None)]
+    await setup(hass, entry)
+    client = await hass_ws_client(hass)
+
+    shown = await subscribed(client)
+    assert shown["alerts"] is False
+    assert all(item["alert"] is None for item in shown["items"])
+
+    answer = await bell(client)
+
+    assert answer["error"]["translation_key"] == "refused"
+    assert not writes(api)
+
+
+async def test_only_a_product_still_to_buy_can_have_an_alert(
+    hass: HomeAssistant, api, entry, hass_ws_client
+) -> None:
+    await with_bells(hass, api, entry)
+    client = await hass_ws_client(hass)
+    takes_alerts(api)
+
+    # Free text; and an item that is not on the list.
+    assert (await bell(client, CANDLES))["error"]["translation_key"] == "refused"
+    assert (await bell(client, NEW_ITEM))["error"]["translation_key"] == "item_gone"
+    assert not writes(api)
+
+    # A ticked product shows no alert, though its product has one.
+    api.alerts = [set_here()]
+    ticked = items()
+    ticked[0]["done"] = True
+    adifli_has(api, ticked)
+    await entry.runtime_data.async_refresh()
+    entry.runtime_data.alerts_changed()
+    await entry.runtime_data.async_refresh()
+    shown = by_id(await subscribed(client))
+    assert shown[MILK]["alert"] is None
+
+
+async def test_an_alert_set_from_here_is_still_ours_after_a_restart(
+    hass: HomeAssistant, api, entry, hass_ws_client
+) -> None:
+    await with_bells(hass, api, entry)
+    client = await hass_ws_client(hass)
+    takes_alerts(api)
+    await bell(client)
+
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+
+    shown = by_id(await subscribed(await hass_ws_client(hass)))
+    assert shown[MILK]["alert"]["ours"] is True
+
+
+async def test_a_poll_while_adifli_sets_the_alert_does_not_make_it_the_phones(
+    hass: HomeAssistant, api, entry, hass_ws_client
+) -> None:
+    await with_bells(hass, api, entry)
+    client = await hass_ws_client(hass)
+    coordinator = entry.runtime_data
+
+    async def a_poll() -> None:
+        # It reads the alerts as they were: without the new one.
+        coordinator.alerts_changed()
+        await coordinator.async_refresh()
+
+    takes_alerts(api, during=a_poll)
+
+    assert (await bell(client))["success"]
+
+    shown = by_id(await subscribed(client))
+    assert shown[MILK]["alert"] == {"id": BELL, "target": "5.40", "ours": True}
+
+
+async def test_an_alert_set_from_here_is_read_poll_after_poll_and_fires_when_met(
+    hass: HomeAssistant, api, entry, hass_ws_client, freezer: FrozenDateTimeFactory
+) -> None:
+    api.alerts = [set_here()]
+    await with_bells(hass, api, entry)
+    met = {
+        "priceAgorot": 520,
+        "branchId": "rami-levy-bnei-brak",
+        "at": "2026-12-08T06:00:00.000Z",
+    }
+    api.alerts = [set_here(met=met, state="met")]
+
+    await tick(hass, freezer, minutes=15)
+
+    assert entry.runtime_data.last_update_success
+    fired = hass.states.get("event.adifli_price_alert")
+    assert fired.attributes["event_type"] == "met"
+    assert fired.attributes["target"] == "5.40"

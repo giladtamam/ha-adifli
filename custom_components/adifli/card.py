@@ -7,6 +7,7 @@ the to-do services; what those cannot do is here. See docs/plan.md, v0.5.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 from decimal import Decimal, InvalidOperation
@@ -24,10 +25,11 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_registry as er
 
 from .aisles import AISLES, aisle_for
-from .api import AdifliError, AuthExpired
+from .api import AdifliError, AuthExpired, NotFound
 from .const import CONF_HOUSEHOLD_ID, CONF_LIST_ID, CONF_LISTS, DOMAIN
 from .coordinator import AdifliCoordinator, ListState, failure, matched_item
 from .images import picture
+from .news import shekels
 
 WWW = Path(__file__).parent / "www"
 CARD_URL = f"/{DOMAIN}/adifli-list-card.js"
@@ -52,7 +54,7 @@ async def async_setup_card(hass: HomeAssistant) -> None:
             for file in CARD_FILES
         ]
     )
-    for command in (subscribe, search, priced, add, amount):
+    for command in (subscribe, search, priced, add, amount, alert):
         websocket_api.async_register_command(hass, command)
     if "frontend" in hass.config.components:
         from homeassistant.components import frontend  # noqa: PLC0415
@@ -114,6 +116,7 @@ def view(
     images,
     habits=None,
     concepts: dict[str, str] | None = None,
+    bells: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any] | None:
     """What the card shows of a list; None for a list gone from Adifli."""
     if state is None:
@@ -140,6 +143,8 @@ def view(
             if habits and product_id is None and not item["done"]
             else None
         )
+        # The price alert on the product, of an item still to buy.
+        watched = None if item["done"] else (bells or {}).get(product_id)
         by_weight = item["estimatedWeightKg"] is not None
         promotion = price["promotion"] if price else None
         items.append(
@@ -172,6 +177,14 @@ def view(
                 "remembered": {"id": pick["id"], "name": pick["nameHe"]}
                 if pick and pick["id"] not in to_buy
                 else None,
+                "alert": {
+                    "id": watched["id"],
+                    "target": shekels(watched["targetPriceAgorot"]),
+                    # One set in the Adifli app is the app's to change.
+                    "ours": bool(habits) and habits.ours(watched["id"]),
+                }
+                if watched
+                else None,
             }
         )
     return {
@@ -180,6 +193,8 @@ def view(
         "aisles": list(AISLES),
         # Bought often, and not to buy now: one tap adds it.
         "regulars": habits.regulars(state.list["items"]) if habits else [],
+        # Whether a product row has a bell: the server takes alerts from here.
+        "alerts": bells is not None,
         "branch": my_branch["branch"]["chainName"] if current else None,
         "total": mine["amount"] if mine else None,
         "priced": mine["matchedItemCount"] if mine else 0,
@@ -245,6 +260,7 @@ def subscribe(
             coordinator.images,
             coordinator.habits,
             coordinator.concepts(list_id),
+            coordinator.bells(),
         )
         if sent and sent[0] == current:
             return
@@ -530,4 +546,95 @@ async def amount(
         await coordinator.client.update_item(household_id, list_id, item["id"], changes)
 
     await coordinator.write(change)
+    connection.send_result(msg["id"])
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "adifli/alert",
+        vol.Required("entity_id"): cv.entity_id,
+        vol.Required("item_id"): str,
+        vol.Required("on"): bool,
+    }
+)
+@websocket_api.async_response
+async def alert(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Set a price alert on an item's product, or remove the one set here."""
+    coordinator, _, list_id = _the_list(
+        hass, connection, msg["entity_id"], POLICY_CONTROL
+    )
+    state = (coordinator.data or {}).get(list_id)
+    item = next(
+        (
+            item
+            for item in (state.list["items"] if state else [])
+            if item["id"] == msg["item_id"]
+        ),
+        None,
+    )
+    if item is None:
+        raise HomeAssistantError(translation_domain=DOMAIN, translation_key="item_gone")
+    product_id = item["exactProductId"]
+    name = state.item_name(item, coordinator.names(list_id))
+    bells = coordinator.bells()
+    # Only a product, and one with a name to call the alert by.
+    if bells is None or not product_id or name == product_id:
+        raise HomeAssistantError(translation_domain=DOMAIN, translation_key="refused")
+    existing = bells.get(product_id)
+    habits = coordinator.habits
+    client = coordinator.client
+    if msg["on"]:
+        if existing:
+            connection.send_result(msg["id"])
+            return
+        # The centre of the area the alert watches. A home never set is 0, 0.
+        latitude, longitude = hass.config.latitude, hass.config.longitude
+        if not latitude and not longitude:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN, translation_key="no_home"
+            )
+    elif not existing:
+        connection.send_result(msg["id"])
+        return
+    elif not habits.ours(existing["id"]):
+        raise HomeAssistantError(
+            translation_domain=DOMAIN, translation_key="alert_exists"
+        )
+
+    created: set[str] = set()
+
+    async def change() -> None:
+        try:
+            if msg["on"]:
+                made = await client.create_price_alert(
+                    product_id, name, latitude, longitude
+                )
+                created.add(made["id"])
+                await habits.alert_set(made["id"])
+            else:
+                # Gone already when it was removed in the app in this moment.
+                with contextlib.suppress(NotFound):
+                    await client.delete_price_alert(existing["id"])
+        except AdifliError as error:
+            coordinator.closes("alerts", error)
+            raise
+        finally:
+            # Read again with the poll that follows, also after a refusal:
+            # an alert set in the app meanwhile shows. Only now: a poll that
+            # ran while Adifli worked read the alerts as they were before.
+            coordinator.alerts_changed()
+
+    reads = coordinator.alert_reads
+    try:
+        await coordinator.write(change)
+    finally:
+        if coordinator.alert_reads > reads:
+            # The one just set stays ours, whatever that read saw of it.
+            await habits.alerts_are(
+                {one["id"] for one in coordinator.alerts or []} | created
+            )
     connection.send_result(msg["id"])
