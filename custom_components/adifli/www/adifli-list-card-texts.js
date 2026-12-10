@@ -169,7 +169,9 @@ export const STYLE = `
   .amount .round ha-icon { --mdc-icon-size: 18px; }
   .amount .n { min-width: 22px; text-align: center; font-size: 0.9rem;
     white-space: nowrap; }
-  .side .top { display: flex; align-items: center; gap: 4px; }
+  .side .top { display: flex; align-items: center; gap: 6px;
+    align-self: stretch; justify-content: flex-end; }
+  .side .top .bell { margin-inline-end: auto; margin-block-end: 4px; }
   .bell { flex-direction: column; width: auto; min-width: 32px; height: auto;
     min-height: 32px; border-radius: 16px; }
   .bell ha-icon { --mdc-icon-size: 18px; }
