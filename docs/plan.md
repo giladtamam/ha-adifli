@@ -1081,7 +1081,7 @@ and a look on a phone (the bell takes about 40 px of a row's width at 360).
 **v0.7.1 (10 Dec 2026).** The bell squeezed the name: at 340 px a name
 had 60 px and ran to four lines. The bell is now in the side column, in
 a row with the price and before it, and keeps its place on a product
-with no price. The name has 103 px there; a row that already fitted is
+with no price. The name has about 100 px there; a row that already fitted is
 about 14 px taller. The bell is 32 px and stands 6 px above the amount
 buttons.
 
