@@ -1,10 +1,10 @@
-// adifli-list-card 0.7.0
+// adifli-list-card 0.7.1
 // One Adifli list with pictures and prices, a catalog search, and amounts.
 // A plain custom element in two modules: no build, no library. See
 // docs/plan.md, v0.5.
 // The version in this link is the one above: a browser never pairs a new
 // card with old words.
-import { STYLE, TEXTS } from "./adifli-list-card-texts.js?v=0.7.0";
+import { STYLE, TEXTS } from "./adifli-list-card-texts.js?v=0.7.1";
 
 (() => {
   const RTL = ["he", "ar", "fa", "ur"];
@@ -1343,12 +1343,15 @@ import { STYLE, TEXTS } from "./adifli-list-card-texts.js?v=0.7.0";
       );
       if (item.done) return row;
       // Only where the server takes alerts from here, and only a product.
-      if (this._view.alerts && item.product) row.append(this._bellButton(item));
+      // It sits by the price, so the name keeps the row's width.
+      const bell =
+        this._view.alerts && item.product ? this._bellButton(item) : null;
+      const cost = item.total !== null ? money(item.total, "price") : null;
       const removes = nextAmount(shown, item.by_weight, -1) === null;
       const side = el(
         "div",
         { class: "side" },
-        item.total !== null ? money(item.total, "price") : null,
+        bell || cost ? el("div", { class: "top" }, bell, cost) : null,
         el(
           "div",
           { class: "amount" },

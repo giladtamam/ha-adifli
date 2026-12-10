@@ -873,6 +873,8 @@ const TESTS = {
     check(!$(closed, ".bell"), "no bell where alerts are closed");
     const card = await mount(fakeHass("en"), { ...copy(VIEW), alerts: true });
     check($$(card, ".bell").length === 2, "a bell on each product to buy");
+    const top = $(row(card, "a"), ".side .top");
+    check(top && top.firstElementChild.classList.contains("bell"), "by the price, before it");
     check(!$(row(card, "c"), ".bell"), "none on free text");
     $(card, ".fold .open").click();
     check(!$(row(card, "d"), ".bell"), "none on a bought row");
